@@ -52,7 +52,7 @@ func TestCensus(t *testing.T) {
 
 	syncFiles()
 
-	census := New(klog.Discard{}, dataDir, SyncConfig{
+	census := New(klog.Discard, dataDir, SyncConfig{
 		"hello": {
 			Path: path.Join(storageDir, "hello"),
 			Dirs: []RepoDirConfig{

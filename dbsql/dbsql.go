@@ -30,10 +30,6 @@ type (
 )
 
 var (
-	// ErrConn is returned on a db connection error
-	ErrConn errConn
-	// ErrClient is returned for unknown client errors
-	ErrClient errClient
 	// ErrNotFound is returned when a row is not found
 	ErrNotFound errNotFound
 	// ErrUnique is returned when a unique constraint is violated
@@ -41,19 +37,9 @@ var (
 )
 
 type (
-	errConn     struct{}
-	errClient   struct{}
 	errNotFound struct{}
 	errUnique   struct{}
 )
-
-func (e errConn) Error() string {
-	return "DB connection error"
-}
-
-func (e errClient) Error() string {
-	return "DB client error"
-}
 
 func (e errNotFound) Error() string {
 	return "Row not found"
@@ -63,22 +49,21 @@ func (e errUnique) Error() string {
 	return "Unique constraint violated"
 }
 
-func errWithKind(err error, kind error, msg string) error {
-	return kerrors.New(kerrors.OptInner(err), kerrors.OptKind(ErrNotFound), kerrors.OptMsg("Not found"), kerrors.OptSkip(2))
+func errWithKind(err error, kind error, msg string, skip int) error {
+	return kerrors.New(kerrors.OptCause(err), kerrors.OptKind(kind), kerrors.OptMsg(msg), kerrors.OptSkip(1+skip))
 }
 
 func wrapDBErr(err error, fallbackmsg string) error {
 	if errors.Is(err, sql.ErrNoRows) {
-		return errWithKind(err, ErrNotFound, "Not found")
+		return errWithKind(err, ErrNotFound, "Not found", 1)
 	}
-	var perr sqlite3.Error
-	if errors.As(err, &perr) {
+	if perr, ok := errors.AsType[sqlite3.Error](err); ok {
 		switch perr.ExtendedCode {
 		case sqlite3.ErrConstraintUnique:
-			return errWithKind(err, ErrUnique, "Unique constraint violated")
+			return errWithKind(err, ErrUnique, "Unique constraint violated", 1)
 		}
 	}
-	return errWithKind(err, nil, fallbackmsg)
+	return errWithKind(err, nil, fallbackmsg, 1)
 }
 
 func NewSQLClient(log klog.Logger, dsn string) *SQLClient {
@@ -98,7 +83,7 @@ func (s *SQLClient) Init() error {
 }
 
 // ExecContext implements [sqldb.Executor]
-func (s *SQLClient) ExecContext(ctx context.Context, query string, args ...interface{}) (sqldb.Result, error) {
+func (s *SQLClient) ExecContext(ctx context.Context, query string, args ...any) (sqldb.Result, error) {
 	r, err := s.client.ExecContext(ctx, query, args...)
 	if err != nil {
 		return nil, wrapDBErr(err, "Failed executing command")
@@ -107,20 +92,20 @@ func (s *SQLClient) ExecContext(ctx context.Context, query string, args ...inter
 }
 
 // QueryContext implements [sqldb.Executor]
-func (s *SQLClient) QueryContext(ctx context.Context, query string, args ...interface{}) (sqldb.Rows, error) {
+func (s *SQLClient) QueryContext(ctx context.Context, query string, args ...any) (sqldb.Rows, error) {
 	rows, err := s.client.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, wrapDBErr(err, "Failed executing query")
 	}
 	return &sqlrows{
 		log:  s.log,
-		ctx:  klog.ExtendCtx(context.Background(), ctx),
+		ctx:  context.WithoutCancel(ctx),
 		rows: rows,
 	}, nil
 }
 
 // QueryRowContext implements [sqldb.Executor]
-func (s *SQLClient) QueryRowContext(ctx context.Context, query string, args ...interface{}) sqldb.Row {
+func (s *SQLClient) QueryRowContext(ctx context.Context, query string, args ...any) sqldb.Row {
 	return &sqlrow{
 		row: s.client.QueryRowContext(ctx, query, args...),
 	}
@@ -148,7 +133,7 @@ func (r *sqlrows) Next() bool {
 }
 
 // Scan implements [sqldb.Rows]
-func (r *sqlrows) Scan(dest ...interface{}) error {
+func (r *sqlrows) Scan(dest ...any) error {
 	if err := r.rows.Scan(dest...); err != nil {
 		return wrapDBErr(err, "Failed scanning row")
 	}
@@ -174,7 +159,7 @@ func (r *sqlrows) Close() error {
 }
 
 // Scan implements [sqldb.Row]
-func (r *sqlrow) Scan(dest ...interface{}) error {
+func (r *sqlrow) Scan(dest ...any) error {
 	if err := r.row.Scan(dest...); err != nil {
 		return wrapDBErr(err, "Failed scanning row")
 	}

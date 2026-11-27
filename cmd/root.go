@@ -98,7 +98,7 @@ func (c *Cmd) initConfig(cmd *cobra.Command, args []string) {
 	} else {
 		handler = klog.NewTextSlogHandler(logWriter)
 		handler.FieldTime = ""
-		handler.FieldCaller = ""
+		handler.FieldSrc = ""
 		handler.FieldMod = ""
 	}
 	c.log = klog.NewLevelLogger(klog.New(

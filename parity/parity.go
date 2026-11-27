@@ -827,17 +827,17 @@ func WriteParityFile(ctx context.Context, log klog.Logger, w WriteSeekTruncater,
 
 	indexPacket := parityv0.IndexPacket_builder{
 		InputFile: parityv0.InputFile_builder{
-			Size: proto.Uint64(layout.FileSize),
+			Size: new(layout.FileSize),
 		}.Build(),
 		ShardConfig: parityv0.ShardConfig_builder{
-			BlockSize:   proto.Uint64(layout.BlockSize),
-			Count:       proto.Uint64(layout.ShardCount),
-			ParityCount: proto.Uint64(layout.ParityShardCount),
+			BlockSize:   new(layout.BlockSize),
+			Count:       new(layout.ShardCount),
+			ParityCount: new(layout.ParityShardCount),
 		}.Build(),
 	}.Build()
 	if layout.ShardCount > 0 && layout.ParityShardCount > 0 {
 		indexPacket.GetShardConfig().SetCodeMatrixConfig(parityv0.CodeMatrixConfig_builder{
-			Kind: proto.String(string(CodeMatrixKindVandermonde)),
+			Kind: new(string(CodeMatrixKindVandermonde)),
 		}.Build())
 	}
 	if layout.NumBlocks > 0 {
