@@ -1,6 +1,6 @@
 module xorkevin.dev/bitcensus
 
-go 1.22.0
+go 1.27.4
 
 require (
 	github.com/klauspost/reedsolomon v1.12.4
