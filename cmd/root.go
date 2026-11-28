@@ -91,12 +91,11 @@ func (c *Cmd) getStateDBDir() string {
 
 // initConfig reads in config file and ENV variables if set.
 func (c *Cmd) initConfig(cmd *cobra.Command, args []string) {
-	logWriter := klog.NewSyncWriter(os.Stderr)
 	var handler *klog.SlogHandler
 	if c.rootFlags.logJSON {
-		handler = klog.NewJSONSlogHandler(logWriter)
+		handler = klog.NewJSONSlogHandler(os.Stderr)
 	} else {
-		handler = klog.NewTextSlogHandler(logWriter)
+		handler = klog.NewTextSlogHandler(os.Stderr)
 		handler.FieldTime = ""
 		handler.FieldSrc = ""
 		handler.FieldMod = ""

@@ -2,7 +2,6 @@ package parity
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -252,7 +251,7 @@ func TestWriteParityFile(t *testing.T) {
 				retErr = errors.Join(retErr, err)
 			}
 		}()
-		return WriteParityFile(context.Background(), klog.Discard, out, inp, ShardConfig{
+		return WriteParityFile(t.Context(), klog.Discard, out, inp, ShardConfig{
 			BlockSize:        blockSize,
 			ShardCount:       shardCount,
 			ParityShardCount: parityShardCount,
@@ -357,7 +356,7 @@ func TestWriteParityFile(t *testing.T) {
 					retErr = errors.Join(retErr, err)
 				}
 			}()
-			if err := RepairFile(context.Background(), klog.Discard, inp, parity, fileHash, indexPacketHeaderHash, fileSize); err != nil {
+			if err := RepairFile(t.Context(), klog.Discard, inp, parity, fileHash, indexPacketHeaderHash, fileSize); err != nil {
 				return err
 			}
 			return nil
@@ -395,7 +394,7 @@ func TestWriteParityFile(t *testing.T) {
 					return err
 				}
 			}
-			if err := RepairFile(context.Background(), klog.Discard, inp, parity, fileHash, indexPacketHeaderHash, fileSize); err != nil {
+			if err := RepairFile(t.Context(), klog.Discard, inp, parity, fileHash, indexPacketHeaderHash, fileSize); err != nil {
 				return err
 			}
 			return nil
