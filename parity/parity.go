@@ -956,7 +956,7 @@ func writeParityPackets(ctx context.Context, l *klog.LevelLogger, w WriteSeekTru
 
 			if enc != nil {
 				start = time.Now()
-				if err := enc.Encode(dataBlocks, parityBlocks); err != nil {
+				if err := enc.EncodeParity(dataBlocks, parityBlocks); err != nil {
 					return kerrors.WithMsg(err, "Failed encoding parity blocks")
 				}
 				duration = time.Since(start)

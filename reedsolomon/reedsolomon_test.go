@@ -326,7 +326,7 @@ func TestReedSolomon(t *testing.T) {
 		{0, 0, 0, 0},
 		{0, 0, 0, 0},
 	}
-	assert.NoError(enc.Encode([][]byte{data0, data1, data2, data3}, targetParity))
+	assert.NoError(enc.Encode([][]byte{data0, data1, data2, data3, targetParity[0], targetParity[1]}))
 
 	assert.Equal(targetParity, parity)
 }

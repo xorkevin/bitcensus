@@ -18,7 +18,9 @@ func (e errShape) Error() string {
 
 type (
 	Encoder interface {
-		Encode(data, parity [][]byte) error
+		Encode(shards [][]byte) error
+		Reconstruct(shards [][]byte) error
+		EncodeParity(data, parity [][]byte) error
 		ReconstructData(data, parity [][]byte) error
 	}
 
@@ -49,7 +51,41 @@ func NewVandermondeEncoder(dataShards, parityShards int) (*Matrix, error) {
 	}, nil
 }
 
-func (m *Matrix) Encode(data, parity [][]byte) error {
+func (m *Matrix) Encode(shards [][]byte) error {
+	if len(shards) != m.dataShards+m.parityShards {
+		return kerrors.WithKind(nil, ErrShape, "Invalid number of shards")
+	}
+	blockSize := len(shards[0])
+	for _, i := range shards {
+		if len(i) != blockSize {
+			return kerrors.WithKind(nil, ErrShape, "Varying shard block size")
+		}
+	}
+	if err := m.enc.Encode(shards); err != nil {
+		return kerrors.WithMsg(err, "Failed to reed solomon encode data")
+	}
+	return nil
+}
+
+func (m *Matrix) Reconstruct(shards [][]byte) error {
+	if len(shards) != m.dataShards+m.parityShards {
+		return kerrors.WithKind(nil, ErrShape, "Invalid number of shards")
+	}
+	blockSize := 0
+	for _, i := range shards {
+		if blockSize == 0 {
+			blockSize = len(i)
+		} else if len(i) != blockSize && len(i) != 0 {
+			return kerrors.WithKind(nil, ErrShape, "Varying shard block size")
+		}
+	}
+	if err := m.enc.Reconstruct(shards); err != nil {
+		return kerrors.WithMsg(err, "Failed to reed solomon reconstruct data")
+	}
+	return nil
+}
+
+func (m *Matrix) EncodeParity(data, parity [][]byte) error {
 	if len(data) != m.dataShards {
 		return kerrors.WithKind(nil, ErrShape, "Invalid number of data shards")
 	}
@@ -69,7 +105,7 @@ func (m *Matrix) Encode(data, parity [][]byte) error {
 		}
 		m.shardWork[m.dataShards+n] = i
 	}
-	if err := m.enc.Encode(m.shardWork); err != nil {
+	if err := m.Encode(m.shardWork); err != nil {
 		return kerrors.WithMsg(err, "Failed to reed solomon encode data")
 	}
 	return nil
@@ -99,7 +135,7 @@ func (m *Matrix) ReconstructData(data, parity [][]byte) error {
 		}
 		m.shardWork[m.dataShards+n] = i
 	}
-	if err := m.enc.ReconstructData(m.shardWork); err != nil {
+	if err := m.Reconstruct(m.shardWork); err != nil {
 		return kerrors.WithMsg(err, "Failed to reed solomon reconstruct data")
 	}
 	for n := range data {
