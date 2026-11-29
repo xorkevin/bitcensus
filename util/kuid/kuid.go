@@ -2,9 +2,11 @@ package kuid
 
 import (
 	"crypto/rand"
+	"database/sql/driver"
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"time"
 
 	"xorkevin.dev/kerrors"
@@ -22,7 +24,7 @@ func (e errRand) Error() string {
 }
 
 var (
-	base64HexEncoding = base64.NewEncoding("-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz").WithPadding(base64.NoPadding)
+	base64HexEncoding = base64.NewEncoding("-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz").Strict().WithPadding(base64.NoPadding)
 	base32HexEncoding = base32.NewEncoding("0123456789abcdefghijklmnopqrstuv").WithPadding(base32.NoPadding)
 )
 
@@ -34,11 +36,11 @@ type (
 )
 
 // New creates a new [UID]
-func New() (*UID, error) {
-	u := &UID{}
+func New() (UID, error) {
+	u := UID{}
 	_, err := rand.Read(u.u[6:])
 	if err != nil {
-		return nil, kerrors.WithKind(err, ErrRand, "Failed reading crypto/rand")
+		return UID{}, kerrors.WithKind(err, ErrRand, "Failed reading crypto/rand")
 	}
 	now := uint64(time.Now().Round(0).UnixMilli())
 	u.u[0] = byte(now >> 40)
@@ -73,4 +75,37 @@ func (u UID) Base32Hex() string {
 // Hex returns the full raw bytes encoded in hex
 func (u UID) Hex() string {
 	return hex.EncodeToString(u.u[:])
+}
+
+// Value implements [driver.Valuer]
+func (u UID) Value() (driver.Value, error) {
+	return u.Base64(), nil
+}
+
+// Scan implements [database/sql.Scanner]
+func (u *UID) Scan(value any) error {
+	if value == nil {
+		return nil
+	}
+
+	var strVal string
+	switch v := value.(type) {
+	case string:
+		strVal = v
+	case []byte:
+		strVal = string(v)
+	default:
+		return kerrors.WithMsg(nil, fmt.Sprintf("Unsupported type for UID: %T", value))
+	}
+
+	b, err := base64HexEncoding.DecodeString(strVal)
+	if err != nil {
+		return kerrors.WithMsg(err, "Failed to decode b64")
+	}
+	if len(b) != len(u.u) {
+		return kerrors.WithMsg(nil, fmt.Sprintf("Did not b64 decode 16 bytes for UID: %d", len(b)))
+	}
+
+	copy(u.u[:], b)
+	return nil
 }

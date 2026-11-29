@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"xorkevin.dev/bitcensus/util/kuid"
 	"xorkevin.dev/forge/model/sqldb"
 )
 
@@ -18,7 +19,7 @@ type (
 )
 
 func (t *fileModelTable) Setup(ctx context.Context, d sqldb.Executor) error {
-	_, err := d.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+t.TableName+" (ns VARCHAR(63), id VARCHAR(63), name VARCHAR(4095) NOT NULL, size BIGINT NOT NULL, mod_time BIGINT NOT NULL, hash VARCHAR(2047) NOT NULL, last_verified_at BIGINT NOT NULL, PRIMARY KEY (ns, id), UNIQUE (ns, name));")
+	_, err := d.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+t.TableName+" (ns VARCHAR(63), id VARCHAR(63), name VARCHAR(4095) NOT NULL, size BIGINT NOT NULL, mod_time BIGINT NOT NULL, hash VARCHAR(255) NOT NULL, extent_count BIGINT NOT NULL, last_verified_at BIGINT NOT NULL, PRIMARY KEY (ns, id), UNIQUE (ns, name));")
 	if err != nil {
 		return err
 	}
@@ -26,7 +27,7 @@ func (t *fileModelTable) Setup(ctx context.Context, d sqldb.Executor) error {
 }
 
 func (t *fileModelTable) Insert(ctx context.Context, d sqldb.Executor, m *File) error {
-	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, id, name, size, mod_time, hash, last_verified_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);", m.NS, m.ID, m.Name, m.Size, m.ModTime, m.Hash, m.LastVerifiedAt)
+	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, id, name, size, mod_time, hash, extent_count, last_verified_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);", m.NS, m.ID, m.Name, m.Size, m.ModTime, m.Hash, m.ExtentCount, m.LastVerifiedAt)
 	if err != nil {
 		return err
 	}
@@ -39,13 +40,13 @@ func (t *fileModelTable) InsertBulk(ctx context.Context, d sqldb.Executor, model
 		conflictSQL = " ON CONFLICT DO NOTHING"
 	}
 	placeholders := make([]string, 0, len(models))
-	args := make([]interface{}, 0, len(models)*7)
+	args := make([]interface{}, 0, len(models)*8)
 	for c, m := range models {
-		n := c * 7
-		placeholders = append(placeholders, fmt.Sprintf("(?%d, ?%d, ?%d, ?%d, ?%d, ?%d, ?%d)", n+1, n+2, n+3, n+4, n+5, n+6, n+7))
-		args = append(args, m.NS, m.ID, m.Name, m.Size, m.ModTime, m.Hash, m.LastVerifiedAt)
+		n := c * 8
+		placeholders = append(placeholders, fmt.Sprintf("(?%d, ?%d, ?%d, ?%d, ?%d, ?%d, ?%d, ?%d)", n+1, n+2, n+3, n+4, n+5, n+6, n+7, n+8))
+		args = append(args, m.NS, m.ID, m.Name, m.Size, m.ModTime, m.Hash, m.ExtentCount, m.LastVerifiedAt)
 	}
-	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, id, name, size, mod_time, hash, last_verified_at) VALUES "+strings.Join(placeholders, ", ")+conflictSQL+";", args...)
+	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, id, name, size, mod_time, hash, extent_count, last_verified_at) VALUES "+strings.Join(placeholders, ", ")+conflictSQL+";", args...)
 	if err != nil {
 		return err
 	}
@@ -54,7 +55,7 @@ func (t *fileModelTable) InsertBulk(ctx context.Context, d sqldb.Executor, model
 
 func (t *fileModelTable) GetFileByName(ctx context.Context, d sqldb.Executor, ns string, name string) (*File, error) {
 	m := &File{}
-	if err := d.QueryRowContext(ctx, "SELECT ns, id, name, size, mod_time, hash, last_verified_at FROM "+t.TableName+" WHERE ns = ?1 AND name = ?2;", ns, name).Scan(&m.NS, &m.ID, &m.Name, &m.Size, &m.ModTime, &m.Hash, &m.LastVerifiedAt); err != nil {
+	if err := d.QueryRowContext(ctx, "SELECT ns, id, name, size, mod_time, hash, extent_count, last_verified_at FROM "+t.TableName+" WHERE ns = ?1 AND name = ?2;", ns, name).Scan(&m.NS, &m.ID, &m.Name, &m.Size, &m.ModTime, &m.Hash, &m.ExtentCount, &m.LastVerifiedAt); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -67,7 +68,7 @@ func (t *fileModelTable) DelByName(ctx context.Context, d sqldb.Executor, ns str
 
 func (t *fileModelTable) GetFileAll(ctx context.Context, d sqldb.Executor, ns string, limit, offset int) (_ []File, retErr error) {
 	res := make([]File, 0, limit)
-	rows, err := d.QueryContext(ctx, "SELECT ns, id, name, size, mod_time, hash, last_verified_at FROM "+t.TableName+" WHERE ns = ?3 ORDER BY name LIMIT ?1 OFFSET ?2;", limit, offset, ns)
+	rows, err := d.QueryContext(ctx, "SELECT ns, id, name, size, mod_time, hash, extent_count, last_verified_at FROM "+t.TableName+" WHERE ns = ?3 ORDER BY name LIMIT ?1 OFFSET ?2;", limit, offset, ns)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +79,7 @@ func (t *fileModelTable) GetFileAll(ctx context.Context, d sqldb.Executor, ns st
 	}()
 	for rows.Next() {
 		var m File
-		if err := rows.Scan(&m.NS, &m.ID, &m.Name, &m.Size, &m.ModTime, &m.Hash, &m.LastVerifiedAt); err != nil {
+		if err := rows.Scan(&m.NS, &m.ID, &m.Name, &m.Size, &m.ModTime, &m.Hash, &m.ExtentCount, &m.LastVerifiedAt); err != nil {
 			return nil, err
 		}
 		res = append(res, m)
@@ -91,7 +92,7 @@ func (t *fileModelTable) GetFileAll(ctx context.Context, d sqldb.Executor, ns st
 
 func (t *fileModelTable) GetFileGtName(ctx context.Context, d sqldb.Executor, ns string, name string, limit, offset int) (_ []File, retErr error) {
 	res := make([]File, 0, limit)
-	rows, err := d.QueryContext(ctx, "SELECT ns, id, name, size, mod_time, hash, last_verified_at FROM "+t.TableName+" WHERE ns = ?3 AND name > ?4 ORDER BY name LIMIT ?1 OFFSET ?2;", limit, offset, ns, name)
+	rows, err := d.QueryContext(ctx, "SELECT ns, id, name, size, mod_time, hash, extent_count, last_verified_at FROM "+t.TableName+" WHERE ns = ?3 AND name > ?4 ORDER BY name LIMIT ?1 OFFSET ?2;", limit, offset, ns, name)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +103,7 @@ func (t *fileModelTable) GetFileGtName(ctx context.Context, d sqldb.Executor, ns
 	}()
 	for rows.Next() {
 		var m File
-		if err := rows.Scan(&m.NS, &m.ID, &m.Name, &m.Size, &m.ModTime, &m.Hash, &m.LastVerifiedAt); err != nil {
+		if err := rows.Scan(&m.NS, &m.ID, &m.Name, &m.Size, &m.ModTime, &m.Hash, &m.ExtentCount, &m.LastVerifiedAt); err != nil {
 			return nil, err
 		}
 		res = append(res, m)
@@ -114,7 +115,7 @@ func (t *fileModelTable) GetFileGtName(ctx context.Context, d sqldb.Executor, ns
 }
 
 func (t *fileModelTable) UpdfilePropsByName(ctx context.Context, d sqldb.Executor, m *fileProps, ns string, name string) error {
-	_, err := d.ExecContext(ctx, "UPDATE "+t.TableName+" SET (size, mod_time, hash, last_verified_at) = (?1, ?2, ?3, ?4) WHERE ns = ?5 AND name = ?6;", m.Size, m.ModTime, m.Hash, m.LastVerifiedAt, ns, name)
+	_, err := d.ExecContext(ctx, "UPDATE "+t.TableName+" SET (size, mod_time, hash, extent_count, last_verified_at) = (?1, ?2, ?3, ?4, ?5) WHERE ns = ?6 AND name = ?7;", m.Size, m.ModTime, m.Hash, m.ExtentCount, m.LastVerifiedAt, ns, name)
 	if err != nil {
 		return err
 	}
@@ -128,7 +129,7 @@ type (
 )
 
 func (t *extentModelTable) Setup(ctx context.Context, d sqldb.Executor) error {
-	_, err := d.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+t.TableName+" (ns VARCHAR(63), id VARCHAR(63), size BIGINT NOT NULL, chunk_size BIGINT NOT NULL, data_blocks SMALLINT NOT NULL, parity_blocks SMALLINT NOT NULL, checksums VARCHAR NOT NULL, PRIMARY KEY (ns, id));")
+	_, err := d.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+t.TableName+" (ns VARCHAR(63), id VARCHAR(63), size BIGINT NOT NULL, chunk_size BIGINT NOT NULL, data_chunks SMALLINT NOT NULL, parity_chunks SMALLINT NOT NULL, checksums VARCHAR NOT NULL, PRIMARY KEY (ns, id));")
 	if err != nil {
 		return err
 	}
@@ -136,7 +137,7 @@ func (t *extentModelTable) Setup(ctx context.Context, d sqldb.Executor) error {
 }
 
 func (t *extentModelTable) Insert(ctx context.Context, d sqldb.Executor, m *Extent) error {
-	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, id, size, chunk_size, data_blocks, parity_blocks, checksums) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);", m.NS, m.ID, m.Size, m.ChunkSize, m.DataBlocks, m.ParityBlocks, m.Checksums)
+	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, id, size, chunk_size, data_chunks, parity_chunks, checksums) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);", m.NS, m.ID, m.Size, m.ChunkSize, m.DataChunks, m.ParityChunks, m.Checksums)
 	if err != nil {
 		return err
 	}
@@ -153,31 +154,31 @@ func (t *extentModelTable) InsertBulk(ctx context.Context, d sqldb.Executor, mod
 	for c, m := range models {
 		n := c * 7
 		placeholders = append(placeholders, fmt.Sprintf("(?%d, ?%d, ?%d, ?%d, ?%d, ?%d, ?%d)", n+1, n+2, n+3, n+4, n+5, n+6, n+7))
-		args = append(args, m.NS, m.ID, m.Size, m.ChunkSize, m.DataBlocks, m.ParityBlocks, m.Checksums)
+		args = append(args, m.NS, m.ID, m.Size, m.ChunkSize, m.DataChunks, m.ParityChunks, m.Checksums)
 	}
-	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, id, size, chunk_size, data_blocks, parity_blocks, checksums) VALUES "+strings.Join(placeholders, ", ")+conflictSQL+";", args...)
+	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, id, size, chunk_size, data_chunks, parity_chunks, checksums) VALUES "+strings.Join(placeholders, ", ")+conflictSQL+";", args...)
 	if err != nil {
 		return err
 	}
 	return nil
 }
 
-func (t *extentModelTable) GetExtentByID(ctx context.Context, d sqldb.Executor, ns string, id string) (*Extent, error) {
+func (t *extentModelTable) GetExtentByID(ctx context.Context, d sqldb.Executor, ns string, id kuid.UID) (*Extent, error) {
 	m := &Extent{}
-	if err := d.QueryRowContext(ctx, "SELECT ns, id, size, chunk_size, data_blocks, parity_blocks, checksums FROM "+t.TableName+" WHERE ns = ?1 AND id = ?2;", ns, id).Scan(&m.NS, &m.ID, &m.Size, &m.ChunkSize, &m.DataBlocks, &m.ParityBlocks, &m.Checksums); err != nil {
+	if err := d.QueryRowContext(ctx, "SELECT ns, id, size, chunk_size, data_chunks, parity_chunks, checksums FROM "+t.TableName+" WHERE ns = ?1 AND id = ?2;", ns, id).Scan(&m.NS, &m.ID, &m.Size, &m.ChunkSize, &m.DataChunks, &m.ParityChunks, &m.Checksums); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
-func (t *extentModelTable) DelByID(ctx context.Context, d sqldb.Executor, ns string, id string) error {
+func (t *extentModelTable) DelByID(ctx context.Context, d sqldb.Executor, ns string, id kuid.UID) error {
 	_, err := d.ExecContext(ctx, "DELETE FROM "+t.TableName+" WHERE ns = ?1 AND id = ?2;", ns, id)
 	return err
 }
 
 func (t *extentModelTable) GetExtentAll(ctx context.Context, d sqldb.Executor, ns string, limit, offset int) (_ []Extent, retErr error) {
 	res := make([]Extent, 0, limit)
-	rows, err := d.QueryContext(ctx, "SELECT ns, id, size, chunk_size, data_blocks, parity_blocks, checksums FROM "+t.TableName+" WHERE ns = ?3 ORDER BY id LIMIT ?1 OFFSET ?2;", limit, offset, ns)
+	rows, err := d.QueryContext(ctx, "SELECT ns, id, size, chunk_size, data_chunks, parity_chunks, checksums FROM "+t.TableName+" WHERE ns = ?3 ORDER BY id LIMIT ?1 OFFSET ?2;", limit, offset, ns)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +189,7 @@ func (t *extentModelTable) GetExtentAll(ctx context.Context, d sqldb.Executor, n
 	}()
 	for rows.Next() {
 		var m Extent
-		if err := rows.Scan(&m.NS, &m.ID, &m.Size, &m.ChunkSize, &m.DataBlocks, &m.ParityBlocks, &m.Checksums); err != nil {
+		if err := rows.Scan(&m.NS, &m.ID, &m.Size, &m.ChunkSize, &m.DataChunks, &m.ParityChunks, &m.Checksums); err != nil {
 			return nil, err
 		}
 		res = append(res, m)
@@ -199,9 +200,9 @@ func (t *extentModelTable) GetExtentAll(ctx context.Context, d sqldb.Executor, n
 	return res, nil
 }
 
-func (t *extentModelTable) GetExtentGtID(ctx context.Context, d sqldb.Executor, ns string, id string, limit, offset int) (_ []Extent, retErr error) {
+func (t *extentModelTable) GetExtentGtID(ctx context.Context, d sqldb.Executor, ns string, id kuid.UID, limit, offset int) (_ []Extent, retErr error) {
 	res := make([]Extent, 0, limit)
-	rows, err := d.QueryContext(ctx, "SELECT ns, id, size, chunk_size, data_blocks, parity_blocks, checksums FROM "+t.TableName+" WHERE ns = ?3 AND id > ?4 ORDER BY id LIMIT ?1 OFFSET ?2;", limit, offset, ns, id)
+	rows, err := d.QueryContext(ctx, "SELECT ns, id, size, chunk_size, data_chunks, parity_chunks, checksums FROM "+t.TableName+" WHERE ns = ?3 AND id > ?4 ORDER BY id LIMIT ?1 OFFSET ?2;", limit, offset, ns, id)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +213,7 @@ func (t *extentModelTable) GetExtentGtID(ctx context.Context, d sqldb.Executor, 
 	}()
 	for rows.Next() {
 		var m Extent
-		if err := rows.Scan(&m.NS, &m.ID, &m.Size, &m.ChunkSize, &m.DataBlocks, &m.ParityBlocks, &m.Checksums); err != nil {
+		if err := rows.Scan(&m.NS, &m.ID, &m.Size, &m.ChunkSize, &m.DataChunks, &m.ParityChunks, &m.Checksums); err != nil {
 			return nil, err
 		}
 		res = append(res, m)
@@ -223,8 +224,8 @@ func (t *extentModelTable) GetExtentGtID(ctx context.Context, d sqldb.Executor, 
 	return res, nil
 }
 
-func (t *extentModelTable) UpdextentPropsByID(ctx context.Context, d sqldb.Executor, m *extentProps, ns string, id string) error {
-	_, err := d.ExecContext(ctx, "UPDATE "+t.TableName+" SET (size, chunk_size, data_blocks, parity_blocks, checksums) = (?1, ?2, ?3, ?4, ?5) WHERE ns = ?6 AND id = ?7;", m.Size, m.ChunkSize, m.DataBlocks, m.ParityBlocks, m.Checksums, ns, id)
+func (t *extentModelTable) UpdextentPropsByID(ctx context.Context, d sqldb.Executor, m *extentProps, ns string, id kuid.UID) error {
+	_, err := d.ExecContext(ctx, "UPDATE "+t.TableName+" SET (size, chunk_size, data_chunks, parity_chunks, checksums) = (?1, ?2, ?3, ?4, ?5) WHERE ns = ?6 AND id = ?7;", m.Size, m.ChunkSize, m.DataChunks, m.ParityChunks, m.Checksums, ns, id)
 	if err != nil {
 		return err
 	}
@@ -272,7 +273,7 @@ func (t *fileExtentModelTable) InsertBulk(ctx context.Context, d sqldb.Executor,
 	return nil
 }
 
-func (t *fileExtentModelTable) GetFileExtentByFile(ctx context.Context, d sqldb.Executor, ns string, fileid string, limit, offset int) (_ []FileExtent, retErr error) {
+func (t *fileExtentModelTable) GetFileExtentByFile(ctx context.Context, d sqldb.Executor, ns string, fileid kuid.UID, limit, offset int) (_ []FileExtent, retErr error) {
 	res := make([]FileExtent, 0, limit)
 	rows, err := d.QueryContext(ctx, "SELECT ns, file_id, idx, extent_id FROM "+t.TableName+" WHERE ns = ?3 AND file_id = ?4 ORDER BY idx LIMIT ?1 OFFSET ?2;", limit, offset, ns, fileid)
 	if err != nil {
@@ -296,7 +297,7 @@ func (t *fileExtentModelTable) GetFileExtentByFile(ctx context.Context, d sqldb.
 	return res, nil
 }
 
-func (t *fileExtentModelTable) GetFileExtentByFileGtIdx(ctx context.Context, d sqldb.Executor, ns string, fileid string, idx int64, limit, offset int) (_ []FileExtent, retErr error) {
+func (t *fileExtentModelTable) GetFileExtentByFileGtIdx(ctx context.Context, d sqldb.Executor, ns string, fileid kuid.UID, idx int64, limit, offset int) (_ []FileExtent, retErr error) {
 	res := make([]FileExtent, 0, limit)
 	rows, err := d.QueryContext(ctx, "SELECT ns, file_id, idx, extent_id FROM "+t.TableName+" WHERE ns = ?3 AND file_id = ?4 AND idx > ?5 ORDER BY idx LIMIT ?1 OFFSET ?2;", limit, offset, ns, fileid, idx)
 	if err != nil {
@@ -320,20 +321,7 @@ func (t *fileExtentModelTable) GetFileExtentByFileGtIdx(ctx context.Context, d s
 	return res, nil
 }
 
-func (t *fileExtentModelTable) DelByFile(ctx context.Context, d sqldb.Executor, ns string, fileid string) error {
+func (t *fileExtentModelTable) DelByFile(ctx context.Context, d sqldb.Executor, ns string, fileid kuid.UID) error {
 	_, err := d.ExecContext(ctx, "DELETE FROM "+t.TableName+" WHERE ns = ?1 AND file_id = ?2;", ns, fileid)
 	return err
-}
-
-func (t *fileExtentModelTable) DelByFileGtIdx(ctx context.Context, d sqldb.Executor, ns string, fileid string, idx int64) error {
-	_, err := d.ExecContext(ctx, "DELETE FROM "+t.TableName+" WHERE ns = ?1 AND file_id = ?2 AND idx > ?3;", ns, fileid, idx)
-	return err
-}
-
-func (t *fileExtentModelTable) UpdfileExtentPropsByFile(ctx context.Context, d sqldb.Executor, m *fileExtentProps, ns string, fileid string, idx int64) error {
-	_, err := d.ExecContext(ctx, "UPDATE "+t.TableName+" SET extent_id = ?1 WHERE ns = ?2 AND file_id = ?3 AND idx = ?4;", m.ExtentID, ns, fileid, idx)
-	if err != nil {
-		return err
-	}
-	return nil
 }

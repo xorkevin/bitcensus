@@ -45,9 +45,6 @@ func ToBytes(s string) (uint64, error) {
 	if err != nil {
 		return 0, kerrors.WithKind(err, ErrFmt, "Failed to parse number")
 	}
-	if bytes < 0 {
-		return 0, kerrors.WithKind(nil, ErrFmt, "Bytes must be positive")
-	}
 
 	switch multiple {
 	case "P", "PB", "PIB":
@@ -90,5 +87,9 @@ func ToString(bytes float64) string {
 }
 
 func HumanRate(size int64, duration time.Duration) string {
+	sec := duration.Seconds()
+	if sec == 0 {
+		return "InfB/s"
+	}
 	return ToString(float64(size)/duration.Seconds()) + "/s"
 }

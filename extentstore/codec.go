@@ -2,7 +2,9 @@ package extentstore
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 
 	"xorkevin.dev/bitcensus/chunkstore"
@@ -18,6 +20,8 @@ const (
 	maxExtentSize uint64 = (1 << 32) - 1 // 4 GiB - 1
 )
 
+var base64HexEncoding = base64.NewEncoding("-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz").Strict().WithPadding(base64.NoPadding)
+
 type (
 	CodecSpec struct {
 		ChunkSize        uint32
@@ -26,8 +30,8 @@ type (
 	}
 
 	ChunkChecksum struct {
-		Checksum [16]byte
-		IsEmpty  bool
+		Sum   [16]byte
+		Empty bool
 	}
 
 	ExtentMeta struct {
@@ -53,6 +57,35 @@ type (
 		workingLoadAll     bool
 	}
 )
+
+// MarshalText implements [encoding.TextMarshaler]
+func (c ChunkChecksum) MarshalText() ([]byte, error) {
+	if c.Empty {
+		return []byte{}, nil
+	}
+	return []byte(base64HexEncoding.EncodeToString(c.Sum[:])), nil
+}
+
+// UnmarshalText implements [encoding.TextUnmarshaler]
+func (c *ChunkChecksum) UnmarshalText(text []byte) error {
+	if len(text) == 0 {
+		c.Sum = [16]byte{}
+		c.Empty = true
+		return nil
+	}
+
+	b, err := base64HexEncoding.DecodeString(string(text))
+	if err != nil {
+		return kerrors.WithMsg(err, "Failed to decode b64")
+	}
+	if len(b) != len(c.Sum) {
+		return kerrors.WithMsg(nil, fmt.Sprintf("Did not b64 decode 16 bytes for checksum: %d", len(b)))
+	}
+
+	copy(c.Sum[:], b)
+	c.Empty = false
+	return nil
+}
 
 func NewCodec(log klog.Logger, spec CodecSpec, store chunkstore.Store) (*Codec, error) {
 	if spec.DataChunkCount < 1 {
@@ -132,14 +165,14 @@ func (c *Codec) EncodeAndPut(
 		isData := n < int(c.spec.DataChunkCount)
 		isEmpty := isData && writtenBytes >= nRead
 		checksums[n] = ChunkChecksum{
-			Checksum: [16]byte{},
-			IsEmpty:  isEmpty,
+			Sum:   [16]byte{},
+			Empty: isEmpty,
 		}
 		writtenBytes += int(c.spec.ChunkSize)
 		if isEmpty {
 			continue
 		}
-		checksums[n].Checksum = chunkstore.HashChunk(i)
+		checksums[n].Sum = chunkstore.HashChunk(i)
 		id := chunkstore.ChunkID{
 			NS:       ns,
 			ExtentID: extentID,
@@ -147,7 +180,7 @@ func (c *Codec) EncodeAndPut(
 		}
 		meta := chunkstore.PutChunkMeta{
 			Size:     c.spec.ChunkSize,
-			Checksum: checksums[n].Checksum,
+			Checksum: checksums[n].Sum,
 		}
 		if err := c.store.Put(ctx, id, meta, i, false); err != nil {
 			return ExtentMeta{}, false, kerrors.WithMsg(err, "Failed to store extent chunk")
@@ -171,14 +204,15 @@ func (c *Codec) readAndVerifyChunk(
 	expectedSum [16]byte,
 	out []byte,
 ) bool {
+	ctx = klog.CtxWithAttrs(ctx,
+		klog.AString("ns", id.NS),
+		klog.AString("extent", id.ExtentID.Base64()),
+		klog.AInt("idx", int(id.Idx)),
+		klog.ABool("parity", id.Idx >= c.spec.DataChunkCount),
+	)
 	meta, err := c.store.Get(ctx, id, out)
 	if err != nil {
-		c.l.Err(ctx, kerrors.WithMsg(err, "Failed to read chunk"),
-			klog.AString("ns", id.NS),
-			klog.AString("extent", id.ExtentID.Base64()),
-			klog.AInt("idx", int(id.Idx)),
-			klog.ABool("parity", id.Idx >= c.spec.DataChunkCount),
-		)
+		c.l.Err(ctx, kerrors.WithMsg(err, "Failed to read chunk"))
 		return false
 	}
 	defect := ""
@@ -189,10 +223,6 @@ func (c *Codec) readAndVerifyChunk(
 	}
 	if defect != "" {
 		c.l.Warn(ctx, "Chunk is corrupted",
-			klog.AString("ns", id.NS),
-			klog.AString("extent", id.ExtentID.Base64()),
-			klog.AInt("idx", int(id.Idx)),
-			klog.ABool("parity", id.Idx >= c.spec.DataChunkCount),
 			klog.AString("defect", defect),
 		)
 		return false
@@ -220,7 +250,8 @@ func (c *Codec) readExtentIntoBuffer(ctx context.Context, ext ExtentMeta, loadAl
 			// missing data
 			break
 		}
-		if ext.Checksums[n].IsEmpty {
+		if ext.Checksums[n].Empty {
+			// zero out bytes for empty chunk
 			clear(i)
 			c.workingReconstruct[n] = i
 			c.workingValidChunks[n] = true
@@ -231,7 +262,7 @@ func (c *Codec) readExtentIntoBuffer(ctx context.Context, ext ExtentMeta, loadAl
 			ExtentID: ext.ID,
 			Idx:      uint8(n),
 		}
-		if ok := c.readAndVerifyChunk(ctx, id, ext.Checksums[n].Checksum, i); ok {
+		if ok := c.readAndVerifyChunk(ctx, id, ext.Checksums[n].Sum, i); ok {
 			c.workingReconstruct[n] = i
 			c.workingValidChunks[n] = true
 		} else {
@@ -252,17 +283,18 @@ func (c *Codec) reconstructExtentInBuffer(ctx context.Context, ext ExtentMeta, d
 		return kerrors.WithMsg(nil, "Cannot attempt to reconstruct extent since did not attempt to load all chunks")
 	}
 
-	c.l.Warn(ctx, "Reconstructing extent due to damaged chunks",
+	ctx = klog.CtxWithAttrs(ctx,
 		klog.AString("ns", ext.NS),
 		klog.AString("extent", ext.ID.Base64()),
+	)
+
+	c.l.Warn(ctx, "Reconstructing extent due to damaged chunks",
 		klog.AInt("damaged_count", damagedChunkCount),
 		klog.AInt("total_count", len(c.workingChunks)),
 	)
 	if err := c.enc.Reconstruct(c.workingReconstruct); err != nil {
 		err := kerrors.WithMsg(err, "Unable to reconstruct extent")
 		c.l.Err(ctx, err,
-			klog.AString("ns", ext.NS),
-			klog.AString("extent", ext.ID.Base64()),
 			klog.AInt("damaged_count", damagedChunkCount),
 			klog.AInt("total_count", len(c.workingChunks)),
 		)
@@ -280,11 +312,9 @@ func (c *Codec) reconstructExtentInBuffer(ctx context.Context, ext ExtentMeta, d
 				Idx:      uint8(n),
 			}
 			cksum := chunkstore.HashChunk(i)
-			if cksum != ext.Checksums[n].Checksum {
+			if cksum != ext.Checksums[n].Sum {
 				err := kerrors.WithMsg(nil, "Reconstructed extent checksum differs from original")
 				c.l.Err(ctx, err,
-					klog.AString("ns", ext.NS),
-					klog.AString("extent", ext.ID.Base64()),
 					klog.AInt("idx", n),
 					klog.ABool("parity", n >= int(c.spec.DataChunkCount)),
 				)
@@ -306,19 +336,16 @@ func (c *Codec) ReadExtent(ctx context.Context, ext ExtentMeta, out []byte) erro
 	if len(out) < int(ext.LogicalSize) {
 		return kerrors.WithMsg(nil, "Extent size exceeds output buffer size")
 	}
-
 	// for reading, not necessary to read parity chunks if no missing data
 	damagedChunkCount, err := c.readExtentIntoBuffer(ctx, ext, false)
 	if err != nil {
 		return err
 	}
-
 	if damagedChunkCount > 0 {
 		if err := c.reconstructExtentInBuffer(ctx, ext, damagedChunkCount, false); err != nil {
 			return err
 		}
 	}
-
 	copy(out[:ext.LogicalSize], c.workingChunkBuf)
 	return nil
 }
@@ -328,10 +355,12 @@ func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair bool) e
 	if err != nil {
 		return err
 	}
+	ctx = klog.CtxWithAttrs(ctx,
+		klog.AString("ns", ext.NS),
+		klog.AString("extent", ext.ID.Base64()),
+	)
 	if damagedChunkCount > 0 {
 		c.l.Warn(ctx, "Extent has damaged chunks",
-			klog.AString("ns", ext.NS),
-			klog.AString("extent", ext.ID.Base64()),
 			klog.AInt("damaged_count", damagedChunkCount),
 			klog.AInt("total_count", len(c.workingChunks)),
 		)
@@ -340,16 +369,12 @@ func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair bool) e
 				return err
 			}
 			c.l.Info(ctx, "Repaired extent chunks",
-				klog.AString("ns", ext.NS),
-				klog.AString("extent", ext.ID.Base64()),
 				klog.AInt("damaged_count", damagedChunkCount),
 				klog.AInt("total_count", len(c.workingChunks)),
 			)
 		}
 	} else {
 		c.l.Debug(ctx, "Extent chunks verified",
-			klog.AString("ns", ext.NS),
-			klog.AString("extent", ext.ID.Base64()),
 			klog.AInt("total_count", len(c.workingChunks)),
 		)
 	}

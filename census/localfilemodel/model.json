@@ -253,39 +253,6 @@
                 "col": "file_id"
               }
             ]
-          },
-          {
-            "kind": "deleq",
-            "name": "ByFileGtIdx",
-            "conditions": [
-              {
-                "col": "ns"
-              },
-              {
-                "col": "file_id"
-              },
-              {
-                "col": "idx",
-                "cond": "gt"
-              }
-            ]
-          }
-        ],
-        "fileExtentProps": [
-          {
-            "kind": "updeq",
-            "name": "ByFile",
-            "conditions": [
-              {
-                "col": "ns"
-              },
-              {
-                "col": "file_id"
-              },
-              {
-                "col": "idx"
-              }
-            ]
           }
         ]
       }
