@@ -3,6 +3,7 @@ package chunkstore
 import (
 	"context"
 
+	"github.com/zeebo/xxh3"
 	"xorkevin.dev/bitcensus/util/kuid"
 )
 
@@ -24,3 +25,7 @@ type (
 		Delete(ctx context.Context, id ChunkID) error
 	}
 )
+
+func HashChunk(buf []byte) [16]byte {
+	return xxh3.Hash128(buf).Bytes()
+}

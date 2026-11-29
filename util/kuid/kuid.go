@@ -2,7 +2,9 @@ package kuid
 
 import (
 	"crypto/rand"
+	"encoding/base32"
 	"encoding/base64"
+	"encoding/hex"
 	"time"
 
 	"xorkevin.dev/kerrors"
@@ -19,7 +21,10 @@ func (e errRand) Error() string {
 	return "Error reading rand"
 }
 
-var base64HexEncoding = base64.NewEncoding("-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz").WithPadding(base64.NoPadding)
+var (
+	base64HexEncoding = base64.NewEncoding("-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz").WithPadding(base64.NoPadding)
+	base32HexEncoding = base32.NewEncoding("0123456789abcdefghijklmnopqrstuv").WithPadding(base32.NoPadding)
+)
 
 type (
 	// UID is a time orderable universally unique identifier
@@ -45,6 +50,11 @@ func New() (*UID, error) {
 	return u, nil
 }
 
+// Array returns the byte array
+func (u UID) Array() [16]byte {
+	return u.u
+}
+
 // Bytes returns the full raw bytes
 func (u UID) Bytes() []byte {
 	return u.u[:]
@@ -53,4 +63,14 @@ func (u UID) Bytes() []byte {
 // Base64 returns the full raw bytes encoded in unpadded base64hex
 func (u UID) Base64() string {
 	return base64HexEncoding.EncodeToString(u.u[:])
+}
+
+// Base32 returns the full raw bytes encoded in base32 hex
+func (u UID) Base32Hex() string {
+	return base32HexEncoding.EncodeToString(u.u[:])
+}
+
+// Hex returns the full raw bytes encoded in hex
+func (u UID) Hex() string {
+	return hex.EncodeToString(u.u[:])
 }
