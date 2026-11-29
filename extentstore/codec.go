@@ -20,8 +20,6 @@ const (
 	maxExtentSize uint64 = (1 << 32) - 1 // 4 GiB - 1
 )
 
-var base64HexEncoding = base64.NewEncoding("-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz").Strict().WithPadding(base64.NoPadding)
-
 type (
 	CodecSpec struct {
 		ChunkSize        uint32
@@ -34,6 +32,11 @@ type (
 		Empty bool
 	}
 
+	ExtentChecksums struct {
+		Kind string          `json:"kind"`
+		Sums []ChunkChecksum `json:"sums"`
+	}
+
 	ExtentMeta struct {
 		NS               string
 		ID               kuid.UID
@@ -41,7 +44,7 @@ type (
 		ChunkSize        uint32
 		DataChunkCount   uint8
 		ParityChunkCount uint8
-		Checksums        []ChunkChecksum
+		Checksums        ExtentChecksums
 	}
 
 	Codec struct {
@@ -52,9 +55,9 @@ type (
 		workingChunkBuf    []byte
 		workingChunks      [][]byte
 		workingDataBytes   int
+		workingPutChunks   []chunkstore.PutChunkArgs
 		workingReconstruct [][]byte
 		workingValidChunks []bool
-		workingLoadAll     bool
 	}
 )
 
@@ -63,7 +66,7 @@ func (c ChunkChecksum) MarshalText() ([]byte, error) {
 	if c.Empty {
 		return []byte{}, nil
 	}
-	return []byte(base64HexEncoding.EncodeToString(c.Sum[:])), nil
+	return []byte(base64.RawURLEncoding.EncodeToString(c.Sum[:])), nil
 }
 
 // UnmarshalText implements [encoding.TextUnmarshaler]
@@ -74,7 +77,7 @@ func (c *ChunkChecksum) UnmarshalText(text []byte) error {
 		return nil
 	}
 
-	b, err := base64HexEncoding.DecodeString(string(text))
+	b, err := base64.RawURLEncoding.DecodeString(string(text))
 	if err != nil {
 		return kerrors.WithMsg(err, "Failed to decode b64")
 	}
@@ -118,9 +121,9 @@ func NewCodec(log klog.Logger, spec CodecSpec, store chunkstore.Store) (*Codec, 
 		workingChunkBuf:    chunkBuf,
 		workingChunks:      chunks,
 		workingDataBytes:   int(spec.DataChunkCount) * int(spec.ChunkSize),
+		workingPutChunks:   make([]chunkstore.PutChunkArgs, chunkCount),
 		workingReconstruct: make([][]byte, chunkCount),
 		workingValidChunks: make([]bool, chunkCount),
-		workingLoadAll:     false,
 	}, nil
 }
 
@@ -153,13 +156,14 @@ func (c *Codec) EncodeAndPut(
 	}
 
 	// zero out remaining bytes so that encoding produces correct parity
-	clear(c.workingChunkBuf[nRead:])
+	clear(c.workingChunkBuf[nRead:c.workingDataBytes])
 
 	if err := c.enc.Encode(c.workingChunks); err != nil {
-		return ExtentMeta{}, false, kerrors.WithMsg(err, "Failed to encode chunks")
+		return ExtentMeta{}, false, kerrors.WithMsg(err, "Failed encoding chunks")
 	}
 
 	checksums := make([]ChunkChecksum, len(c.workingChunks))
+	chunks := c.workingPutChunks[:0]
 	writtenBytes := 0
 	for n, i := range c.workingChunks {
 		isData := n < int(c.spec.DataChunkCount)
@@ -177,14 +181,18 @@ func (c *Codec) EncodeAndPut(
 			NS:       ns,
 			ExtentID: extentID,
 			Idx:      uint8(n),
+			Parity:   !isData,
 		}
-		meta := chunkstore.PutChunkMeta{
+		chunks = append(chunks, chunkstore.PutChunkArgs{
+			ID:       id,
+			Data:     i,
 			Size:     c.spec.ChunkSize,
 			Checksum: checksums[n].Sum,
-		}
-		if err := c.store.Put(ctx, id, meta, i, false); err != nil {
-			return ExtentMeta{}, false, kerrors.WithMsg(err, "Failed to store extent chunk")
-		}
+			Repair:   false,
+		})
+	}
+	if err := c.store.Put(ctx, chunks); err != nil {
+		return ExtentMeta{}, false, kerrors.WithMsg(err, "Failed storing extent chunks")
 	}
 
 	return ExtentMeta{
@@ -194,7 +202,10 @@ func (c *Codec) EncodeAndPut(
 		ChunkSize:        c.spec.ChunkSize,
 		DataChunkCount:   c.spec.DataChunkCount,
 		ParityChunkCount: c.spec.ParityChunkCount,
-		Checksums:        checksums,
+		Checksums: ExtentChecksums{
+			Kind: "xxh128",
+			Sums: checksums,
+		},
 	}, isEOF, nil
 }
 
@@ -205,8 +216,6 @@ func (c *Codec) readAndVerifyChunk(
 	out []byte,
 ) bool {
 	ctx = klog.CtxWithAttrs(ctx,
-		klog.AString("ns", id.NS),
-		klog.AString("extent", id.ExtentID.Base64()),
 		klog.AInt("idx", int(id.Idx)),
 		klog.ABool("parity", id.Idx >= c.spec.DataChunkCount),
 	)
@@ -230,27 +239,27 @@ func (c *Codec) readAndVerifyChunk(
 	return true
 }
 
-func (c *Codec) readExtentIntoBuffer(ctx context.Context, ext ExtentMeta, loadAll bool) (int, error) {
+func (c *Codec) readExtentIntoBuffer(ctx context.Context, ext ExtentMeta, loadAll bool) (int, bool, error) {
 	if ext.ChunkSize != c.spec.ChunkSize {
-		return 0, kerrors.WithMsg(nil, "Extent and codec chunk size do not match")
+		return 0, false, kerrors.WithMsg(nil, "Extent and codec chunk size do not match")
 	}
 	if ext.DataChunkCount != c.spec.DataChunkCount {
-		return 0, kerrors.WithMsg(nil, "Extent and codec data chunk count do not match")
+		return 0, false, kerrors.WithMsg(nil, "Extent and codec data chunk count do not match")
 	}
 	if ext.ParityChunkCount != c.spec.ParityChunkCount {
-		return 0, kerrors.WithMsg(nil, "Extent and codec parity chunk count do not match")
+		return 0, false, kerrors.WithMsg(nil, "Extent and codec parity chunk count do not match")
 	}
 
 	damagedChunkCount := 0
 
-	c.workingLoadAll = false
+	loadedAll := false
 	for n, i := range c.workingChunks {
 		if !loadAll && n >= int(c.spec.DataChunkCount) && damagedChunkCount == 0 {
 			// when not in loading all, not necessary to read parity chunks if no
 			// missing data
 			break
 		}
-		if ext.Checksums[n].Empty {
+		if ext.Checksums.Sums[n].Empty {
 			// zero out bytes for empty chunk
 			clear(i)
 			c.workingReconstruct[n] = i
@@ -262,7 +271,7 @@ func (c *Codec) readExtentIntoBuffer(ctx context.Context, ext ExtentMeta, loadAl
 			ExtentID: ext.ID,
 			Idx:      uint8(n),
 		}
-		if ok := c.readAndVerifyChunk(ctx, id, ext.Checksums[n].Sum, i); ok {
+		if ok := c.readAndVerifyChunk(ctx, id, ext.Checksums.Sums[n].Sum, i); ok {
 			c.workingReconstruct[n] = i
 			c.workingValidChunks[n] = true
 		} else {
@@ -271,23 +280,14 @@ func (c *Codec) readExtentIntoBuffer(ctx context.Context, ext ExtentMeta, loadAl
 			damagedChunkCount++
 		}
 		if n == len(c.workingChunks)-1 {
-			c.workingLoadAll = true
+			loadedAll = true
 		}
 	}
 
-	return damagedChunkCount, nil
+	return damagedChunkCount, loadedAll, nil
 }
 
-func (c *Codec) reconstructExtentInBuffer(ctx context.Context, ext ExtentMeta, damagedChunkCount int, repair bool) error {
-	if !c.workingLoadAll {
-		return kerrors.WithMsg(nil, "Cannot attempt to reconstruct extent since did not attempt to load all chunks")
-	}
-
-	ctx = klog.CtxWithAttrs(ctx,
-		klog.AString("ns", ext.NS),
-		klog.AString("extent", ext.ID.Base64()),
-	)
-
+func (c *Codec) reconstructExtentInBuffer(ctx context.Context, damagedChunkCount int) error {
 	c.l.Warn(ctx, "Reconstructing extent due to damaged chunks",
 		klog.AInt("damaged_count", damagedChunkCount),
 		klog.AInt("total_count", len(c.workingChunks)),
@@ -300,49 +300,66 @@ func (c *Codec) reconstructExtentInBuffer(ctx context.Context, ext ExtentMeta, d
 		)
 		return err
 	}
-	if repair {
-		for n, i := range c.workingChunks {
-			if c.workingValidChunks[n] {
-				// not necessary to repair valid chunks
-				continue
-			}
-			id := chunkstore.ChunkID{
-				NS:       ext.NS,
-				ExtentID: ext.ID,
-				Idx:      uint8(n),
-			}
-			cksum := chunkstore.HashChunk(i)
-			if cksum != ext.Checksums[n].Sum {
-				err := kerrors.WithMsg(nil, "Reconstructed extent checksum differs from original")
-				c.l.Err(ctx, err,
-					klog.AInt("idx", n),
-					klog.ABool("parity", n >= int(c.spec.DataChunkCount)),
-				)
-				return err
-			}
-			meta := chunkstore.PutChunkMeta{
-				Size:     c.spec.ChunkSize,
-				Checksum: cksum,
-			}
-			if err := c.store.Put(ctx, id, meta, i, true); err != nil {
-				return kerrors.WithMsg(err, "Failed to store reconstructed extent chunk")
-			}
+	return nil
+}
+
+func (c *Codec) repairExtentInBuffer(ctx context.Context, ext ExtentMeta) error {
+	chunks := c.workingPutChunks[:0]
+	for n, i := range c.workingChunks {
+		if c.workingValidChunks[n] {
+			// not necessary to repair valid chunks
+			continue
+		}
+		parity := n >= int(c.spec.DataChunkCount)
+		id := chunkstore.ChunkID{
+			NS:       ext.NS,
+			ExtentID: ext.ID,
+			Idx:      uint8(n),
+			Parity:   parity,
+		}
+		cksum := chunkstore.HashChunk(i)
+		if cksum != ext.Checksums.Sums[n].Sum {
+			err := kerrors.WithMsg(nil, "Reconstructed extent checksum differs from original")
+			c.l.Err(ctx, err,
+				klog.AInt("idx", n),
+				klog.ABool("parity", parity),
+			)
+			return err
+		}
+		chunks = append(chunks, chunkstore.PutChunkArgs{
+			ID:       id,
+			Data:     i,
+			Size:     c.spec.ChunkSize,
+			Checksum: cksum,
+			Repair:   true,
+		})
+	}
+	if len(chunks) > 0 {
+		if err := c.store.Put(ctx, chunks); err != nil {
+			return kerrors.WithMsg(err, "Failed storing reconstructed extent chunks")
 		}
 	}
 	return nil
 }
 
 func (c *Codec) ReadExtent(ctx context.Context, ext ExtentMeta, out []byte) error {
+	ctx = klog.CtxWithAttrs(ctx,
+		klog.AString("ns", ext.NS),
+		klog.AString("extent", ext.ID.Base64()),
+	)
 	if len(out) < int(ext.LogicalSize) {
 		return kerrors.WithMsg(nil, "Extent size exceeds output buffer size")
 	}
 	// for reading, not necessary to read parity chunks if no missing data
-	damagedChunkCount, err := c.readExtentIntoBuffer(ctx, ext, false)
+	damagedChunkCount, loadedAll, err := c.readExtentIntoBuffer(ctx, ext, false)
 	if err != nil {
 		return err
 	}
 	if damagedChunkCount > 0 {
-		if err := c.reconstructExtentInBuffer(ctx, ext, damagedChunkCount, false); err != nil {
+		if !loadedAll {
+			return kerrors.WithMsg(nil, "Cannot reconstruct extent since did not load all chunks")
+		}
+		if err := c.reconstructExtentInBuffer(ctx, damagedChunkCount); err != nil {
 			return err
 		}
 	}
@@ -351,21 +368,27 @@ func (c *Codec) ReadExtent(ctx context.Context, ext ExtentMeta, out []byte) erro
 }
 
 func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair bool) error {
-	damagedChunkCount, err := c.readExtentIntoBuffer(ctx, ext, true)
-	if err != nil {
-		return err
-	}
 	ctx = klog.CtxWithAttrs(ctx,
 		klog.AString("ns", ext.NS),
 		klog.AString("extent", ext.ID.Base64()),
 	)
+	damagedChunkCount, loadedAll, err := c.readExtentIntoBuffer(ctx, ext, true)
+	if err != nil {
+		return err
+	}
 	if damagedChunkCount > 0 {
 		c.l.Warn(ctx, "Extent has damaged chunks",
 			klog.AInt("damaged_count", damagedChunkCount),
 			klog.AInt("total_count", len(c.workingChunks)),
 		)
 		if repair {
-			if err := c.reconstructExtentInBuffer(ctx, ext, damagedChunkCount, true); err != nil {
+			if !loadedAll {
+				return kerrors.WithMsg(nil, "Cannot reconstruct extent since did not load all chunks")
+			}
+			if err := c.reconstructExtentInBuffer(ctx, damagedChunkCount); err != nil {
+				return err
+			}
+			if err := c.repairExtentInBuffer(ctx, ext); err != nil {
 				return err
 			}
 			c.l.Info(ctx, "Repaired extent chunks",

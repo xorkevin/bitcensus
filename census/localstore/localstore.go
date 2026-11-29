@@ -17,18 +17,16 @@ import (
 )
 
 type InPlaceFSStore struct {
-	l              *klog.LevelLogger
-	rootFS         fs.FS
-	parityIdxStart uint8
-	chunkSize      uint32
+	l         *klog.LevelLogger
+	rootFS    fs.FS
+	chunkSize uint32
 }
 
-func NewInPlaceFSStore(log klog.Logger, rootfs fs.FS, parityIdxStart uint8, chunkSize uint32) *InPlaceFSStore {
+func NewInPlaceFSStore(log klog.Logger, rootfs fs.FS, chunkSize uint32) *InPlaceFSStore {
 	return &InPlaceFSStore{
-		l:              klog.NewLevelLogger(log),
-		rootFS:         rootfs,
-		parityIdxStart: parityIdxStart,
-		chunkSize:      chunkSize,
+		l:         klog.NewLevelLogger(log),
+		rootFS:    rootfs,
+		chunkSize: chunkSize,
 	}
 }
 
@@ -72,8 +70,8 @@ func chunkPath(id chunkstore.ChunkID, tmp bool) string {
 	)
 }
 
-func (s *InPlaceFSStore) Put(ctx context.Context, id chunkstore.ChunkID, meta chunkstore.PutChunkMeta, in []byte, repair bool) error {
-	if id.Idx < s.parityIdxStart {
+func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in []byte, repair bool) error {
+	if !id.Parity {
 		if !repair {
 			return nil
 		}
@@ -111,8 +109,17 @@ func (s *InPlaceFSStore) Put(ctx context.Context, id chunkstore.ChunkID, meta ch
 	return nil
 }
 
+func (s *InPlaceFSStore) Put(ctx context.Context, chunks []chunkstore.PutChunkArgs) error {
+	for _, i := range chunks {
+		if err := s.putChunk(ctx, i.ID, i.Data, i.Repair); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []byte) (chunkstore.GetChunkMeta, error) {
-	if id.Idx < s.parityIdxStart {
+	if !id.Parity {
 		size := 0
 		// TODO: attempt to read chunk size in-place from original data at offset
 		if size > len(out) {
@@ -157,7 +164,7 @@ func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []b
 }
 
 func (s *InPlaceFSStore) Delete(ctx context.Context, id chunkstore.ChunkID) error {
-	if id.Idx < s.parityIdxStart {
+	if !id.Parity {
 		// ignore deleting in-place data chunks
 		return nil
 	}
