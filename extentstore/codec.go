@@ -145,11 +145,11 @@ func (c *Codec) EncodeAndPut(
 			ExtentID: extentID,
 			Idx:      uint8(n),
 		}
-		meta := chunkstore.ChunkMeta{
+		meta := chunkstore.PutChunkMeta{
 			Size:     c.spec.ChunkSize,
 			Checksum: checksums[n].Checksum,
 		}
-		if err := c.store.Put(ctx, id, meta, i); err != nil {
+		if err := c.store.Put(ctx, id, meta, i, false); err != nil {
 			return ExtentMeta{}, false, kerrors.WithMsg(err, "Failed to store extent chunk")
 		}
 	}
@@ -290,11 +290,11 @@ func (c *Codec) reconstructExtentInBuffer(ctx context.Context, ext ExtentMeta, d
 				)
 				return err
 			}
-			meta := chunkstore.ChunkMeta{
+			meta := chunkstore.PutChunkMeta{
 				Size:     c.spec.ChunkSize,
 				Checksum: cksum,
 			}
-			if err := c.store.Put(ctx, id, meta, i); err != nil {
+			if err := c.store.Put(ctx, id, meta, i, true); err != nil {
 				return kerrors.WithMsg(err, "Failed to store reconstructed extent chunk")
 			}
 		}
