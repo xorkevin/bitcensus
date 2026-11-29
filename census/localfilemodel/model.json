@@ -1,0 +1,294 @@
+{
+  "$schema": "https://xorkevin.dev/forge/schema/modelschema.json",
+  "models": {
+    "file": {
+      "model": {
+        "constraints": [
+          {
+            "kind": "PRIMARY KEY",
+            "columns": [
+              "ns",
+              "id"
+            ]
+          },
+          {
+            "kind": "UNIQUE",
+            "columns": [
+              "ns",
+              "name"
+            ]
+          }
+        ]
+      },
+      "queries": {
+        "File": [
+          {
+            "kind": "getoneeq",
+            "name": "ByName",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "name"
+              }
+            ]
+          },
+          {
+            "kind": "deleq",
+            "name": "ByName",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "name"
+              }
+            ]
+          },
+          {
+            "kind": "getgroupeq",
+            "name": "All",
+            "conditions": [
+              {
+                "col": "ns"
+              }
+            ],
+            "order": [
+              {
+                "col": "name"
+              }
+            ]
+          },
+          {
+            "kind": "getgroupeq",
+            "name": "GtName",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "name",
+                "cond": "gt"
+              }
+            ],
+            "order": [
+              {
+                "col": "name"
+              }
+            ]
+          }
+        ],
+        "fileProps": [
+          {
+            "kind": "updeq",
+            "name": "ByName",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "name"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "extent": {
+      "model": {
+        "constraints": [
+          {
+            "kind": "PRIMARY KEY",
+            "columns": [
+              "ns",
+              "id"
+            ]
+          }
+        ]
+      },
+      "queries": {
+        "Extent": [
+          {
+            "kind": "getoneeq",
+            "name": "ByID",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "id"
+              }
+            ]
+          },
+          {
+            "kind": "deleq",
+            "name": "ByID",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "id"
+              }
+            ]
+          },
+          {
+            "kind": "getgroupeq",
+            "name": "All",
+            "conditions": [
+              {
+                "col": "ns"
+              }
+            ],
+            "order": [
+              {
+                "col": "id"
+              }
+            ]
+          },
+          {
+            "kind": "getgroupeq",
+            "name": "GtID",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "id",
+                "cond": "gt"
+              }
+            ],
+            "order": [
+              {
+                "col": "id"
+              }
+            ]
+          }
+        ],
+        "extentProps": [
+          {
+            "kind": "updeq",
+            "name": "ByID",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "id"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "fileExtent": {
+      "model": {
+        "constraints": [
+          {
+            "kind": "PRIMARY KEY",
+            "columns": [
+              "ns",
+              "file_id",
+              "idx"
+            ]
+          },
+          {
+            "kind": "UNIQUE",
+            "columns": [
+              "ns",
+              "extent_id"
+            ]
+          }
+        ]
+      },
+      "queries": {
+        "FileExtent": [
+          {
+            "kind": "getgroupeq",
+            "name": "ByFile",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "file_id"
+              }
+            ],
+            "order": [
+              {
+                "col": "idx"
+              }
+            ]
+          },
+          {
+            "kind": "getgroupeq",
+            "name": "ByFileGtIdx",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "file_id"
+              },
+              {
+                "col": "idx",
+                "cond": "gt"
+              }
+            ],
+            "order": [
+              {
+                "col": "idx"
+              }
+            ]
+          },
+          {
+            "kind": "deleq",
+            "name": "ByFile",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "file_id"
+              }
+            ]
+          },
+          {
+            "kind": "deleq",
+            "name": "ByFileGtIdx",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "file_id"
+              },
+              {
+                "col": "idx",
+                "cond": "gt"
+              }
+            ]
+          }
+        ],
+        "fileExtentProps": [
+          {
+            "kind": "updeq",
+            "name": "ByFile",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "file_id"
+              },
+              {
+                "col": "idx"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
