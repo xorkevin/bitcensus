@@ -15,6 +15,7 @@ type (
 	Repo interface {
 		ListFiles(ctx context.Context, ns string, limit int, afterName string) ([]File, error)
 		GetFile(ctx context.Context, ns, name string) (*File, error)
+		GetFileByID(ctx context.Context, ns string, id kuid.UID) (*File, error)
 		CreateNewFile(ctx context.Context, ns, name string, size int64, modtime int64) (*File, error)
 		UpdateFile(ctx context.Context, m *File) error
 		DeleteFile(ctx context.Context, ns, name string) error
@@ -22,8 +23,9 @@ type (
 		CreateNewExtent(ctx context.Context, ns string) (*Extent, error)
 		UpdateExtent(ctx context.Context, m *Extent) error
 
-		GetFileExtent(ctx context.Context, ns string, fileID kuid.UID, idx int64) (*FileExtent, error)
-		CreateFileExtent(ctx context.Context, ns string, fileID kuid.UID, idx int64, extentID kuid.UID) error
+		GetFileExtentByOffset(ctx context.Context, ns string, fileID kuid.UID, logicalOffset int64) (*FileExtent, error)
+		GetFileExtentByExtent(ctx context.Context, ns string, extentID kuid.UID) (*FileExtent, error)
+		CreateFileExtent(ctx context.Context, ns string, fileID kuid.UID, logicalOffset int64, extentID kuid.UID) error
 		DeleteFileExtents(ctx context.Context, ns string, fileID kuid.UID) error
 
 		Setup(ctx context.Context) error
@@ -85,9 +87,9 @@ type (
 	//forge:model:query fileExtent
 	fileExtent struct {
 		NS       string   `model:"ns,VARCHAR(63)"`
-		FileID   kuid.UID `model:"file_id,VARCHAR(63)"`
-		Idx      int64    `model:"idx,BIGINT"`
-		ExtentID kuid.UID `model:"extent_id,VARCHAR(63) NOT NULL"`
+		ExtentID kuid.UID `model:"extent_id,VARCHAR(63)"`
+		FileID   kuid.UID `model:"file_id,VARCHAR(63) NOT NULL"`
+		Offset   int64    `model:"offset,BIGINT NOT NULL"`
 	}
 
 	//forge:model:query fileExtent
@@ -95,12 +97,12 @@ type (
 		ExtentID kuid.UID `model:"extent_id"`
 	}
 
-	// FileExtent associates an extent with a file
+	// FileExtent is an association of an extent with a file
 	FileExtent struct {
 		NS           string
-		FileID       kuid.UID
-		Idx          int64
 		ExtentID     kuid.UID
+		FileID       kuid.UID
+		Offset       int64
 		Size         int64
 		ChunkSize    int64
 		DataChunks   int16
@@ -221,8 +223,8 @@ func (r *repo) UpdateExtent(ctx context.Context, m *Extent) error {
 	return nil
 }
 
-func (r *repo) GetFileExtent(ctx context.Context, ns string, fileID kuid.UID, idx int64) (*FileExtent, error) {
-	m, err := r.fileExtentTable.GetfileExtentExtentIDPropsByIdx(ctx, r.db, ns, fileID, idx)
+func (r *repo) GetFileExtentByOffset(ctx context.Context, ns string, fileID kuid.UID, logicalOffset int64) (*FileExtent, error) {
+	m, err := r.fileExtentTable.GetfileExtentExtentIDPropsByOffset(ctx, r.db, ns, fileID, logicalOffset)
 	if err != nil {
 		return nil, kerrors.WithMsg(err, "Failed getting file extent")
 	}
@@ -232,9 +234,9 @@ func (r *repo) GetFileExtent(ctx context.Context, ns string, fileID kuid.UID, id
 	}
 	return &FileExtent{
 		NS:           ns,
+		ExtentID:     extent.ID,
 		FileID:       fileID,
-		Idx:          idx,
-		ExtentID:     m.ExtentID,
+		Offset:       logicalOffset,
 		Size:         extent.Size,
 		ChunkSize:    extent.ChunkSize,
 		DataChunks:   extent.DataChunks,
@@ -243,12 +245,34 @@ func (r *repo) GetFileExtent(ctx context.Context, ns string, fileID kuid.UID, id
 	}, nil
 }
 
-func (r *repo) CreateFileExtent(ctx context.Context, ns string, fileID kuid.UID, idx int64, extentID kuid.UID) error {
+func (r *repo) GetFileExtentByExtent(ctx context.Context, ns string, extentID kuid.UID) (*FileExtent, error) {
+	fileExtent, err := r.fileExtentTable.GetfileExtentByExtent(ctx, r.db, ns, extentID)
+	if err != nil {
+		return nil, kerrors.WithMsg(err, "Failed getting file extent")
+	}
+	extent, err := r.extentTable.GetExtentByID(ctx, r.db, ns, extentID)
+	if err != nil {
+		return nil, kerrors.WithMsg(err, "Failed getting extent")
+	}
+	return &FileExtent{
+		NS:           ns,
+		ExtentID:     extentID,
+		FileID:       fileExtent.FileID,
+		Offset:       fileExtent.Offset,
+		Size:         extent.Size,
+		ChunkSize:    extent.ChunkSize,
+		DataChunks:   extent.DataChunks,
+		ParityChunks: extent.ParityChunks,
+		Checksums:    extent.Checksums,
+	}, nil
+}
+
+func (r *repo) CreateFileExtent(ctx context.Context, ns string, fileID kuid.UID, logicalOffset int64, extentID kuid.UID) error {
 	if err := r.fileExtentTable.Insert(ctx, r.db, &fileExtent{
 		NS:       ns,
-		FileID:   fileID,
-		Idx:      idx,
 		ExtentID: extentID,
+		FileID:   fileID,
+		Offset:   logicalOffset,
 	}); err != nil {
 		return kerrors.WithMsg(err, "Failed inserting file extent")
 	}

@@ -24,6 +24,18 @@
         "File": [
           {
             "kind": "getoneeq",
+            "name": "ByID",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "id"
+              }
+            ]
+          },
+          {
+            "kind": "getoneeq",
             "name": "ByName",
             "conditions": [
               {
@@ -189,21 +201,41 @@
             "kind": "PRIMARY KEY",
             "columns": [
               "ns",
-              "file_id",
-              "idx"
-            ]
-          },
-          {
-            "kind": "UNIQUE",
-            "columns": [
-              "ns",
               "extent_id"
+            ]
+          }
+        ],
+        "indicies": [
+          {
+            "name": "fileoffset",
+            "columns": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "file_id"
+              },
+              {
+                "col": "offset"
+              }
             ]
           }
         ]
       },
       "queries": {
         "fileExtent": [
+          {
+            "kind": "getoneeq",
+            "name": "ByExtent",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "extent_id"
+              }
+            ]
+          },
           {
             "kind": "deleq",
             "name": "ByFile",
@@ -220,7 +252,7 @@
         "fileExtentExtentIDProps": [
           {
             "kind": "getoneeq",
-            "name": "ByIdx",
+            "name": "ByOffset",
             "conditions": [
               {
                 "col": "ns"
@@ -229,7 +261,7 @@
                 "col": "file_id"
               },
               {
-                "col": "idx"
+                "col": "offset"
               }
             ]
           }

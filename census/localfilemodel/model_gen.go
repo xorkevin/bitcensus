@@ -53,6 +53,14 @@ func (t *fileModelTable) InsertBulk(ctx context.Context, d sqldb.Executor, model
 	return nil
 }
 
+func (t *fileModelTable) GetFileByID(ctx context.Context, d sqldb.Executor, ns string, id kuid.UID) (*File, error) {
+	m := &File{}
+	if err := d.QueryRowContext(ctx, "SELECT ns, id, name, size, mod_time, hash, extent_count, last_verified_at FROM "+t.TableName+" WHERE ns = ?1 AND id = ?2;", ns, id).Scan(&m.NS, &m.ID, &m.Name, &m.Size, &m.ModTime, &m.Hash, &m.ExtentCount, &m.LastVerifiedAt); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
 func (t *fileModelTable) GetFileByName(ctx context.Context, d sqldb.Executor, ns string, name string) (*File, error) {
 	m := &File{}
 	if err := d.QueryRowContext(ctx, "SELECT ns, id, name, size, mod_time, hash, extent_count, last_verified_at FROM "+t.TableName+" WHERE ns = ?1 AND name = ?2;", ns, name).Scan(&m.NS, &m.ID, &m.Name, &m.Size, &m.ModTime, &m.Hash, &m.ExtentCount, &m.LastVerifiedAt); err != nil {
@@ -239,7 +247,11 @@ type (
 )
 
 func (t *fileExtentModelTable) Setup(ctx context.Context, d sqldb.Executor) error {
-	_, err := d.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+t.TableName+" (ns VARCHAR(63), file_id VARCHAR(63), idx BIGINT, extent_id VARCHAR(63) NOT NULL, PRIMARY KEY (ns, file_id, idx), UNIQUE (ns, extent_id));")
+	_, err := d.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+t.TableName+" (ns VARCHAR(63), extent_id VARCHAR(63), file_id VARCHAR(63) NOT NULL, offset BIGINT NOT NULL, PRIMARY KEY (ns, extent_id));")
+	if err != nil {
+		return err
+	}
+	_, err = d.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS "+t.TableName+"_fileoffset_index ON "+t.TableName+" (ns, file_id, offset);")
 	if err != nil {
 		return err
 	}
@@ -247,7 +259,7 @@ func (t *fileExtentModelTable) Setup(ctx context.Context, d sqldb.Executor) erro
 }
 
 func (t *fileExtentModelTable) Insert(ctx context.Context, d sqldb.Executor, m *fileExtent) error {
-	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, file_id, idx, extent_id) VALUES (?1, ?2, ?3, ?4);", m.NS, m.FileID, m.Idx, m.ExtentID)
+	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, extent_id, file_id, offset) VALUES (?1, ?2, ?3, ?4);", m.NS, m.ExtentID, m.FileID, m.Offset)
 	if err != nil {
 		return err
 	}
@@ -264,13 +276,21 @@ func (t *fileExtentModelTable) InsertBulk(ctx context.Context, d sqldb.Executor,
 	for c, m := range models {
 		n := c * 4
 		placeholders = append(placeholders, fmt.Sprintf("(?%d, ?%d, ?%d, ?%d)", n+1, n+2, n+3, n+4))
-		args = append(args, m.NS, m.FileID, m.Idx, m.ExtentID)
+		args = append(args, m.NS, m.ExtentID, m.FileID, m.Offset)
 	}
-	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, file_id, idx, extent_id) VALUES "+strings.Join(placeholders, ", ")+conflictSQL+";", args...)
+	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, extent_id, file_id, offset) VALUES "+strings.Join(placeholders, ", ")+conflictSQL+";", args...)
 	if err != nil {
 		return err
 	}
 	return nil
+}
+
+func (t *fileExtentModelTable) GetfileExtentByExtent(ctx context.Context, d sqldb.Executor, ns string, extentid kuid.UID) (*fileExtent, error) {
+	m := &fileExtent{}
+	if err := d.QueryRowContext(ctx, "SELECT ns, extent_id, file_id, offset FROM "+t.TableName+" WHERE ns = ?1 AND extent_id = ?2;", ns, extentid).Scan(&m.NS, &m.ExtentID, &m.FileID, &m.Offset); err != nil {
+		return nil, err
+	}
+	return m, nil
 }
 
 func (t *fileExtentModelTable) DelByFile(ctx context.Context, d sqldb.Executor, ns string, fileid kuid.UID) error {
@@ -278,9 +298,9 @@ func (t *fileExtentModelTable) DelByFile(ctx context.Context, d sqldb.Executor, 
 	return err
 }
 
-func (t *fileExtentModelTable) GetfileExtentExtentIDPropsByIdx(ctx context.Context, d sqldb.Executor, ns string, fileid kuid.UID, idx int64) (*fileExtentExtentIDProps, error) {
+func (t *fileExtentModelTable) GetfileExtentExtentIDPropsByOffset(ctx context.Context, d sqldb.Executor, ns string, fileid kuid.UID, offset int64) (*fileExtentExtentIDProps, error) {
 	m := &fileExtentExtentIDProps{}
-	if err := d.QueryRowContext(ctx, "SELECT extent_id FROM "+t.TableName+" WHERE ns = ?1 AND file_id = ?2 AND idx = ?3;", ns, fileid, idx).Scan(&m.ExtentID); err != nil {
+	if err := d.QueryRowContext(ctx, "SELECT extent_id FROM "+t.TableName+" WHERE ns = ?1 AND file_id = ?2 AND offset = ?3;", ns, fileid, offset).Scan(&m.ExtentID); err != nil {
 		return nil, err
 	}
 	return m, nil

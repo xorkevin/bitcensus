@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"strings"
@@ -96,7 +97,7 @@ func (s *Service) encodeFile(ctx context.Context, ns string, fileID kuid.UID, co
 	f = io.TeeReader(f, hasher)
 
 	fileSizeAcc := int64(0)
-	fileExtentCountAcc := int64(0)
+	extentCountAcc := int64(0)
 	logStartTime := time.Now()
 	// avoid creating any placeholder extents in the db if there are no bytes
 	// to process
@@ -104,32 +105,32 @@ func (s *Service) encodeFile(ctx context.Context, ns string, fileID kuid.UID, co
 		for {
 			ext, err := s.model.CreateNewExtent(ctx, ns)
 			if err != nil {
-				return "", fileSizeAcc, fileExtentCountAcc, kerrors.WithMsg(err, "Failed creating new extent model")
+				return "", fileSizeAcc, extentCountAcc, kerrors.WithMsg(err, "Failed creating new extent model")
 			}
 			extmeta, isEOF, err := codec.EncodeAndPut(ctx, ns, ext.ID, f)
 			if err != nil {
-				return "", fileSizeAcc, fileExtentCountAcc, kerrors.WithMsg(err, "Failed writing file extent")
+				return "", fileSizeAcc, extentCountAcc, kerrors.WithMsg(err, "Failed writing file extent")
 			}
 			if extmeta.LogicalSize == 0 {
 				break
 			}
-			fileSizeAcc += int64(extmeta.LogicalSize)
 			ext.Size = int64(extmeta.LogicalSize)
 			ext.ChunkSize = int64(extmeta.ChunkSize)
 			ext.DataChunks = int16(extmeta.DataChunkCount)
 			ext.ParityChunks = int16(extmeta.ParityChunkCount)
 			var checksumJsonBuf strings.Builder
 			if err := json.MarshalWrite(&checksumJsonBuf, extmeta.Checksums); err != nil {
-				return "", fileSizeAcc, fileExtentCountAcc, kerrors.WithMsg(err, "Failed to marshal extent checksums")
+				return "", fileSizeAcc, extentCountAcc, kerrors.WithMsg(err, "Failed to marshal extent checksums")
 			}
 			ext.Checksums = checksumJsonBuf.String()
 			if err := s.model.UpdateExtent(ctx, ext); err != nil {
-				return "", fileSizeAcc, fileExtentCountAcc, kerrors.WithMsg(err, "Failed updating extent model")
+				return "", fileSizeAcc, extentCountAcc, kerrors.WithMsg(err, "Failed updating extent model")
 			}
-			if err := s.model.CreateFileExtent(ctx, ns, fileID, fileExtentCountAcc, ext.ID); err != nil {
-				return "", fileSizeAcc, fileExtentCountAcc, kerrors.WithMsg(err, "Failed creating file extent model")
+			if err := s.model.CreateFileExtent(ctx, ns, fileID, fileSizeAcc, ext.ID); err != nil {
+				return "", fileSizeAcc, extentCountAcc, kerrors.WithMsg(err, "Failed creating file extent model")
 			}
-			fileExtentCountAcc++
+			fileSizeAcc += int64(extmeta.LogicalSize)
+			extentCountAcc++
 			if isEOF {
 				break
 			}
@@ -140,7 +141,7 @@ func (s *Service) encodeFile(ctx context.Context, ns string, fileID kuid.UID, co
 		klog.AString("size", bytefmt.ToString(float64(fileSizeAcc))),
 		klog.ADuration("duration", logDuration),
 		klog.AString("datarate", bytefmt.HumanRate(fileSizeAcc, logDuration)),
-		klog.AInt64("extent_count", fileExtentCountAcc),
+		klog.AInt64("extent_count", extentCountAcc),
 	)
 	if fileSizeAcc != origSize {
 		s.l.Warn(ctx, "File size changed during encoding",
@@ -148,13 +149,13 @@ func (s *Service) encodeFile(ctx context.Context, ns string, fileID kuid.UID, co
 			klog.AInt64("after", fileSizeAcc),
 		)
 	}
-	return hashBytesToStr(hasher.Sum(nil)), fileSizeAcc, fileExtentCountAcc, nil
+	return hashBytesToStr(hasher.Sum(nil)), fileSizeAcc, extentCountAcc, nil
 }
 
 func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags IngestFlags) (bool, error) {
 	rootDir, ok := s.rootDirs[ns]
 	if !ok {
-		return false, kerrors.WithMsg(nil, "Invalid namespace")
+		return false, kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", ns))
 	}
 	info, err := fs.Stat(rootDir, fpath)
 	if err != nil {
@@ -271,13 +272,13 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 			}
 		}
 
-		fileHash, fileSizeAcc, fileExtentCountAcc, err := s.encodeFile(ctx, ns, file.ID, codec, fileReader, info.Size())
+		fileHash, fileSizeAcc, extentCountAcc, err := s.encodeFile(ctx, ns, file.ID, codec, fileReader, info.Size())
 		if err != nil {
 			return false, err
 		}
 		file.Size = fileSizeAcc
 		file.Hash = fileHash
-		file.ExtentCount = fileExtentCountAcc
+		file.ExtentCount = extentCountAcc
 	}
 
 	file.ModTime = info.ModTime().UnixNano()
@@ -294,21 +295,26 @@ func (s *Service) ensureWorkingBufSize(targetSize int) {
 	}
 }
 
-func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.UID, codec *extentstore.Codec, extentCount int64, origSize int64, repair, repairParity bool) (string, int64, bool, error) {
+func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.UID, codec *extentstore.Codec, fileSize int64, extentCount int64, repair, repairParity bool) (string, int64, int64, bool, error) {
 	hasher, err := blake2b.New512(nil)
 	if err != nil {
-		return "", 0, false, kerrors.WithMsg(err, "Failed creating hasher")
+		return "", 0, 0, false, kerrors.WithMsg(err, "Failed creating hasher")
 	}
 
 	fileSizeAcc := int64(0)
+	extentCountAcc := int64(0)
 	repairedExtents := int64(0)
 	invalidExtents := int64(0)
 	logStartTime := time.Now()
-	for extIdx := range extentCount {
-		ext, err := s.model.GetFileExtent(ctx, ns, fileID, extIdx)
+	for fileSizeAcc < fileSize {
+		ext, err := s.model.GetFileExtentByOffset(ctx, ns, fileID, fileSizeAcc)
 		if err != nil {
-			return "", fileSizeAcc, false, kerrors.WithMsg(err, "Failed getting file extent")
+			return "", fileSizeAcc, extentCountAcc, false, kerrors.WithMsg(err, "Failed getting file extent")
 		}
+
+		fileSizeAcc += ext.Size
+		extentCountAcc++
+
 		extmeta := extentstore.ExtentMeta{
 			NS:               ns,
 			ID:               ext.ExtentID,
@@ -318,7 +324,7 @@ func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.
 			ParityChunkCount: uint8(ext.ParityChunks),
 		}
 		if err := json.Unmarshal([]byte(ext.Checksums), &extmeta.Checksums); err != nil {
-			return "", fileSizeAcc, false, kerrors.WithMsg(err, "Failed unmarshaling extent checksums")
+			return "", fileSizeAcc, extentCountAcc, false, kerrors.WithMsg(err, "Failed unmarshaling extent checksums")
 		}
 
 		s.ensureWorkingBufSize(int(extmeta.ChunkSize) * (int(extmeta.DataChunkCount) + int(extmeta.ParityChunkCount)))
@@ -326,17 +332,18 @@ func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.
 		extdatabuf := s.workingBuf[:extmeta.LogicalSize]
 		extentValid, repairedExtent, err := codec.VerifyExtent(ctx, extmeta, repair, repairParity, extdatabuf)
 		if err != nil {
-			return "", fileSizeAcc, false, kerrors.WithMsg(err, "Failed to verify extent")
+			return "", fileSizeAcc, extentCountAcc, false, kerrors.WithMsg(err, "Failed to verify extent")
 		}
-		fileSizeAcc += ext.Size
+
 		if repairedExtent {
 			repairedExtents++
 		}
 		if !extentValid {
 			invalidExtents++
 		}
+
 		if _, err := hasher.Write(extdatabuf); err != nil {
-			return "", fileSizeAcc, false, kerrors.WithMsg(err, "Failed updating file hash")
+			return "", fileSizeAcc, extentCountAcc, false, kerrors.WithMsg(err, "Failed updating file hash")
 		}
 	}
 	logDuration := time.Since(logStartTime)
@@ -346,7 +353,7 @@ func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.
 			klog.ADuration("duration", logDuration),
 			klog.AString("datarate", bytefmt.HumanRate(fileSizeAcc, logDuration)),
 			klog.AInt64("repaired_count", repairedExtents),
-			klog.AInt64("total_count", extentCount),
+			klog.AInt64("total_count", extentCountAcc),
 		)
 	} else {
 		s.l.Warn(ctx, "Found invalid file extents",
@@ -355,22 +362,28 @@ func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.
 			klog.AString("datarate", bytefmt.HumanRate(fileSizeAcc, logDuration)),
 			klog.AInt64("invalid_count", invalidExtents),
 			klog.AInt64("repaired_count", repairedExtents),
-			klog.AInt64("total_count", extentCount),
+			klog.AInt64("total_count", extentCountAcc),
 		)
 	}
-	if fileSizeAcc != origSize {
-		s.l.Warn(ctx, "File size changed during verifying extents",
-			klog.AInt64("before", origSize),
+	if fileSizeAcc != fileSize {
+		s.l.Warn(ctx, "File size of extents differs from original",
+			klog.AInt64("before", fileSize),
 			klog.AInt64("after", fileSizeAcc),
 		)
 	}
-	return hashBytesToStr(hasher.Sum(nil)), fileSizeAcc, invalidExtents == 0, nil
+	if extentCountAcc != extentCount {
+		s.l.Warn(ctx, "Extent count differs from original",
+			klog.AInt64("before", extentCount),
+			klog.AInt64("after", extentCountAcc),
+		)
+	}
+	return hashBytesToStr(hasher.Sum(nil)), fileSizeAcc, extentCountAcc, invalidExtents == 0, nil
 }
 
 func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags VerifyFlags) (bool, bool, error) {
 	rootDir, ok := s.rootDirs[ns]
 	if !ok {
-		return false, false, kerrors.WithMsg(nil, "Invalid namespace")
+		return false, false, kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", ns))
 	}
 	info, err := fs.Stat(rootDir, fpath)
 	if err != nil {
@@ -450,7 +463,7 @@ func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags Verify
 			return false, false, nil
 		}
 	} else {
-		fileHash, fileSizeAcc, extentsValid, err := s.verifyFileExtents(ctx, ns, file.ID, codec, file.ExtentCount, info.Size(), flags.Repair, flags.UpdateParity)
+		fileHash, fileSizeAcc, extentCountAcc, extentsValid, err := s.verifyFileExtents(ctx, ns, file.ID, codec, file.Size, file.ExtentCount, flags.Repair, flags.UpdateParity)
 		if err != nil {
 			return false, false, err
 		}
@@ -464,6 +477,7 @@ func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags Verify
 		if !extentsValid {
 			return false, false, nil
 		}
+		file.ExtentCount = extentCountAcc
 	}
 
 	file.ModTime = info.ModTime().UnixNano()

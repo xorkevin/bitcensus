@@ -152,7 +152,7 @@ func (c *Codec) EncodeAndPut(
 	r io.Reader,
 ) (ExtentMeta, bool, error) {
 	nRead, err := io.ReadFull(r, c.workingChunkBuf[:c.workingDataBytes])
-	isEOF := errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
+	isEOF := err != nil && (errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF))
 	if err != nil && !isEOF {
 		return ExtentMeta{}, false, kerrors.WithMsg(err, "Failed reading input file")
 	}

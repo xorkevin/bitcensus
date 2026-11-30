@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path"
 
+	"xorkevin.dev/bitcensus/census/localfilemodel"
 	"xorkevin.dev/bitcensus/chunkstore"
 	"xorkevin.dev/bitcensus/util/kuid"
 	"xorkevin.dev/kerrors"
@@ -19,12 +21,16 @@ import (
 type InPlaceFSStore struct {
 	l             *klog.LevelLogger
 	parityChunkFS fs.FS
+	rootDirs      map[string]fs.FS
+	model         localfilemodel.Repo
 }
 
-func NewInPlaceFSStore(log klog.Logger, parityChunkFS fs.FS) *InPlaceFSStore {
+func NewInPlaceFSStore(log klog.Logger, parityChunkFS fs.FS, rootDirs map[string]fs.FS, model localfilemodel.Repo) *InPlaceFSStore {
 	return &InPlaceFSStore{
 		l:             klog.NewLevelLogger(log),
 		parityChunkFS: parityChunkFS,
+		rootDirs:      rootDirs,
+		model:         model,
 	}
 }
 
@@ -73,7 +79,40 @@ func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in
 		if !repair {
 			return nil
 		}
-		// TODO: implement data block writes in-place for repairs
+		rootDir, ok := s.rootDirs[id.NS]
+		if !ok {
+			return kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", id.NS))
+		}
+		fileExtent, err := s.model.GetFileExtentByExtent(ctx, id.NS, id.ExtentID)
+		if err != nil {
+			return kerrors.WithMsg(nil, "Failed getting file extent")
+		}
+		if len(in) != int(fileExtent.ChunkSize) {
+			return kerrors.WithMsg(nil, "Chunk size mismatch with original file extent")
+		}
+		file, err := s.model.GetFileByID(ctx, id.NS, fileExtent.FileID)
+		if err != nil {
+			return kerrors.WithMsg(nil, "Failed getting file of extent")
+		}
+		fileWriter, err := kfs.OpenFile(rootDir, file.Name, os.O_WRONLY, 0o666)
+		if err != nil {
+			return kerrors.WithMsg(err, "Failed opening file")
+		}
+		defer func() {
+			if err := fileWriter.Close(); err != nil {
+				s.l.Err(ctx, kerrors.WithMsg(err, "Failed closing file"))
+			}
+		}()
+		fileWriteSeeker, ok := fileWriter.(io.WriteSeeker)
+		if !ok {
+			return kerrors.WithMsg(nil, "FS file is not seekable")
+		}
+		if _, err := fileWriteSeeker.Seek(fileExtent.Offset, io.SeekStart); err != nil {
+			return kerrors.WithMsg(err, "Failed seeking file")
+		}
+		if _, err := fileWriteSeeker.Write(in); err != nil {
+			return kerrors.WithMsg(err, "Failed writing to file")
+		}
 		return nil
 	}
 
@@ -118,15 +157,44 @@ func (s *InPlaceFSStore) Put(ctx context.Context, chunks []chunkstore.PutChunkAr
 
 func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []byte) (chunkstore.GetChunkMeta, error) {
 	if !id.Parity {
-		// out must be the exact chunk size as a simplification for local
-		// filesystem storage
-		size := 0
-		// TODO: attempt to read chunk size in-place from original data at offset
-
-		// zero out remaining bytes so that encoding produces correct parity
-		clear(out[size:])
+		rootDir, ok := s.rootDirs[id.NS]
+		if !ok {
+			return chunkstore.GetChunkMeta{}, kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", id.NS))
+		}
+		fileExtent, err := s.model.GetFileExtentByExtent(ctx, id.NS, id.ExtentID)
+		if err != nil {
+			return chunkstore.GetChunkMeta{}, kerrors.WithMsg(nil, "Failed getting file extent")
+		}
+		file, err := s.model.GetFileByID(ctx, id.NS, fileExtent.FileID)
+		if err != nil {
+			return chunkstore.GetChunkMeta{}, kerrors.WithMsg(nil, "Failed getting file of extent")
+		}
+		fileReader, err := rootDir.Open(file.Name)
+		if err != nil {
+			return chunkstore.GetChunkMeta{}, kerrors.WithMsg(err, "Failed opening file")
+		}
+		defer func() {
+			if err := fileReader.Close(); err != nil {
+				s.l.Err(ctx, kerrors.WithMsg(err, "Failed closing file"))
+			}
+		}()
+		fileReadSeeker, ok := fileReader.(io.ReadSeeker)
+		if !ok {
+			return chunkstore.GetChunkMeta{}, kerrors.WithMsg(nil, "FS file is not seekable")
+		}
+		if _, err := fileReadSeeker.Seek(fileExtent.Offset, io.SeekStart); err != nil {
+			return chunkstore.GetChunkMeta{}, kerrors.WithMsg(err, "Failed seeking file")
+		}
+		nRead, err := io.ReadFull(fileReadSeeker, out)
+		if err != nil {
+			if !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+				return chunkstore.GetChunkMeta{}, kerrors.WithMsg(err, "Failed reading file")
+			}
+		}
+		// zero out remaining bytes as if reading the full original stored chunk
+		clear(out[nRead:])
 		return chunkstore.GetChunkMeta{
-			Size: uint32(size),
+			Size: uint32(nRead),
 		}, nil
 	}
 
