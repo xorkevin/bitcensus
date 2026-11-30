@@ -1,7 +1,6 @@
 package localcensus
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
@@ -36,6 +35,10 @@ type (
 		DryRun      bool
 		Update      bool
 		ForceVerify bool
+	}
+
+	VerifyFlags struct {
+		UpdateParity bool
 	}
 )
 
@@ -215,8 +218,9 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 			}
 			s.l.Warn(ctx, "Size mismatch - updating")
 		} else {
-			// TODO: pass true for opt to allow parity update
-			fileValid, skipped, err := s.VerifyFile(ctx, ns, fpath)
+			fileValid, skipped, err := s.VerifyFile(ctx, ns, fpath, VerifyFlags{
+				UpdateParity: true,
+			})
 			if err != nil {
 				return false, err
 			}
@@ -292,7 +296,7 @@ const (
 	sqliteBatchSize = 64
 )
 
-func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.UID, codec *extentstore.Codec, origSize int64) (string, int64, int64, bool, error) {
+func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.UID, codec *extentstore.Codec, origSize int64, repairParity bool) (string, int64, int64, bool, error) {
 	hasher, err := blake2b.New512(nil)
 	if err != nil {
 		return "", 0, 0, false, kerrors.WithMsg(err, "Failed creating hasher")
@@ -325,8 +329,7 @@ func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.
 			}
 			s.ensureWorkingBufSize(int(extmeta.ChunkSize) * (int(extmeta.DataChunkCount) + int(extmeta.ParityChunkCount)))
 			extdatabuf := s.workingBuf[:extmeta.LogicalSize]
-			// TODO: impl opt allow parity repair
-			extentValid, err := codec.VerifyExtent(ctx, extmeta, false, extdatabuf)
+			extentValid, err := codec.VerifyExtent(ctx, extmeta, false, repairParity, extdatabuf)
 			if err != nil {
 				return "", fileSizeAcc, fileExtentCountAcc, false, kerrors.WithMsg(err, "Failed to verify extent")
 			}
@@ -369,7 +372,7 @@ func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.
 	return hashBytesToStr(hasher.Sum(nil)), fileSizeAcc, fileExtentCountAcc, invalidExtents == 0, nil
 }
 
-func (s *Service) VerifyFile(ctx context.Context, ns, fpath string) (bool, bool, error) {
+func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags VerifyFlags) (bool, bool, error) {
 	rootDir, ok := s.rootDirs[ns]
 	if !ok {
 		return false, false, kerrors.WithMsg(nil, "Invalid namespace")
@@ -452,7 +455,7 @@ func (s *Service) VerifyFile(ctx context.Context, ns, fpath string) (bool, bool,
 			return false, false, nil
 		}
 	} else {
-		fileHash, fileSizeAcc, fileExtentCountAcc, extentsValid, err := s.verifyFileExtents(ctx, ns, file.ID, codec, info.Size())
+		fileHash, fileSizeAcc, fileExtentCountAcc, extentsValid, err := s.verifyFileExtents(ctx, ns, file.ID, codec, info.Size(), flags.UpdateParity)
 		if err != nil {
 			return false, false, err
 		}

@@ -244,22 +244,24 @@ func (c *Codec) readAndVerifyChunk(
 	return true
 }
 
-func (c *Codec) readExtentIntoBuffer(ctx context.Context, ext ExtentMeta, loadAll bool) (int, bool, error) {
+func (c *Codec) readExtentIntoBuffer(ctx context.Context, ext ExtentMeta, loadAll bool) (int, int, bool, error) {
 	if ext.ChunkSize != c.spec.ChunkSize {
-		return 0, false, kerrors.WithMsg(nil, "Extent and codec chunk size do not match")
+		return 0, 0, false, kerrors.WithMsg(nil, "Extent and codec chunk size do not match")
 	}
 	if ext.DataChunkCount != c.spec.DataChunkCount {
-		return 0, false, kerrors.WithMsg(nil, "Extent and codec data chunk count do not match")
+		return 0, 0, false, kerrors.WithMsg(nil, "Extent and codec data chunk count do not match")
 	}
 	if ext.ParityChunkCount != c.spec.ParityChunkCount {
-		return 0, false, kerrors.WithMsg(nil, "Extent and codec parity chunk count do not match")
+		return 0, 0, false, kerrors.WithMsg(nil, "Extent and codec parity chunk count do not match")
 	}
 
 	damagedChunkCount := 0
+	damagedDataChunkCount := 0
 
 	loadedAll := false
 	for n, i := range c.workingChunks {
-		if !loadAll && n >= int(c.spec.DataChunkCount) && damagedChunkCount == 0 {
+		parity := n >= int(c.spec.DataChunkCount)
+		if !loadAll && parity && damagedChunkCount == 0 {
 			// when not in loading all, not necessary to read parity chunks if no
 			// missing data
 			break
@@ -283,13 +285,16 @@ func (c *Codec) readExtentIntoBuffer(ctx context.Context, ext ExtentMeta, loadAl
 			c.workingReconstruct[n] = i[:0]
 			c.workingValidChunks[n] = false
 			damagedChunkCount++
+			if !parity {
+				damagedDataChunkCount++
+			}
 		}
 		if n == len(c.workingChunks)-1 {
 			loadedAll = true
 		}
 	}
 
-	return damagedChunkCount, loadedAll, nil
+	return damagedChunkCount, damagedDataChunkCount, loadedAll, nil
 }
 
 func (c *Codec) reconstructExtentInBuffer(ctx context.Context, damagedChunkCount int) error {
@@ -356,11 +361,11 @@ func (c *Codec) ReadExtent(ctx context.Context, ext ExtentMeta, out []byte) erro
 		return kerrors.WithMsg(nil, "Extent size exceeds output buffer size")
 	}
 	// for reading, not necessary to read parity chunks if no missing data
-	damagedChunkCount, loadedAll, err := c.readExtentIntoBuffer(ctx, ext, false)
+	damagedChunkCount, damagedDataChunkCount, loadedAll, err := c.readExtentIntoBuffer(ctx, ext, false)
 	if err != nil {
 		return err
 	}
-	if damagedChunkCount > 0 {
+	if damagedDataChunkCount > 0 {
 		if !loadedAll {
 			return kerrors.WithMsg(nil, "Cannot reconstruct extent since did not load all chunks")
 		}
@@ -372,7 +377,7 @@ func (c *Codec) ReadExtent(ctx context.Context, ext ExtentMeta, out []byte) erro
 	return nil
 }
 
-func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair bool, out []byte) (bool, error) {
+func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair, repairParity bool, out []byte) (bool, error) {
 	ctx = klog.CtxWithAttrs(ctx,
 		klog.AString("ns", ext.NS),
 		klog.AString("extent", ext.ID.Base64()),
@@ -380,7 +385,7 @@ func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair bool, o
 	if out != nil && len(out) < int(ext.LogicalSize) {
 		return false, kerrors.WithMsg(nil, "Extent size exceeds output buffer size")
 	}
-	damagedChunkCount, loadedAll, err := c.readExtentIntoBuffer(ctx, ext, true)
+	damagedChunkCount, damagedDataChunkCount, loadedAll, err := c.readExtentIntoBuffer(ctx, ext, true)
 	if err != nil {
 		return false, err
 	}
@@ -394,11 +399,17 @@ func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair bool, o
 		return true, nil
 	}
 	c.l.Warn(ctx, "Extent has damaged chunks",
+		klog.AInt("damaged_data_count", damagedDataChunkCount),
 		klog.AInt("damaged_count", damagedChunkCount),
 		klog.AInt("total_count", len(c.workingChunks)),
 	)
 	if !repair {
-		return false, nil
+		if damagedDataChunkCount != 0 {
+			return false, nil
+		}
+		if !repairParity {
+			return false, nil
+		}
 	}
 	if !loadedAll {
 		return false, kerrors.WithMsg(nil, "Cannot reconstruct extent since did not load all chunks")
@@ -410,6 +421,7 @@ func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair bool, o
 		return false, err
 	}
 	c.l.Info(ctx, "Repaired extent chunks",
+		klog.AInt("damaged_data_count", damagedDataChunkCount),
 		klog.AInt("damaged_count", damagedChunkCount),
 		klog.AInt("total_count", len(c.workingChunks)),
 	)
