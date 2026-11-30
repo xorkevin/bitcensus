@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/zeebo/xxh3"
 	"xorkevin.dev/bitcensus/chunkstore"
 	"xorkevin.dev/bitcensus/reedsolomon"
 	"xorkevin.dev/bitcensus/util/kuid"
@@ -88,6 +89,10 @@ func (c *ChunkChecksum) UnmarshalText(text []byte) error {
 	copy(c.Sum[:], b)
 	c.Empty = false
 	return nil
+}
+
+func hashChunk(buf []byte) [16]byte {
+	return xxh3.Hash128(buf).Bytes()
 }
 
 func NewCodec(log klog.Logger, spec CodecSpec, store chunkstore.Store) (*Codec, error) {
@@ -176,7 +181,7 @@ func (c *Codec) EncodeAndPut(
 		if isEmpty {
 			continue
 		}
-		checksums[n].Sum = chunkstore.HashChunk(i)
+		checksums[n].Sum = hashChunk(i)
 		id := chunkstore.ChunkID{
 			NS:       ns,
 			ExtentID: extentID,
@@ -227,7 +232,7 @@ func (c *Codec) readAndVerifyChunk(
 	defect := ""
 	if int(meta.Size) != len(out) {
 		defect = "size"
-	} else if chunkstore.HashChunk(out) != expectedSum {
+	} else if hashChunk(out) != expectedSum {
 		defect = "content"
 	}
 	if defect != "" {
@@ -317,7 +322,7 @@ func (c *Codec) repairExtentInBuffer(ctx context.Context, ext ExtentMeta) error 
 			Idx:      uint8(n),
 			Parity:   parity,
 		}
-		cksum := chunkstore.HashChunk(i)
+		cksum := hashChunk(i)
 		if cksum != ext.Checksums.Sums[n].Sum {
 			err := kerrors.WithMsg(nil, "Reconstructed extent checksum differs from original")
 			c.l.Err(ctx, err,
