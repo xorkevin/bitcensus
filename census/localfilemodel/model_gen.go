@@ -246,7 +246,7 @@ func (t *fileExtentModelTable) Setup(ctx context.Context, d sqldb.Executor) erro
 	return nil
 }
 
-func (t *fileExtentModelTable) Insert(ctx context.Context, d sqldb.Executor, m *FileExtent) error {
+func (t *fileExtentModelTable) Insert(ctx context.Context, d sqldb.Executor, m *fileExtent) error {
 	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, file_id, idx, extent_id) VALUES (?1, ?2, ?3, ?4);", m.NS, m.FileID, m.Idx, m.ExtentID)
 	if err != nil {
 		return err
@@ -254,7 +254,7 @@ func (t *fileExtentModelTable) Insert(ctx context.Context, d sqldb.Executor, m *
 	return nil
 }
 
-func (t *fileExtentModelTable) InsertBulk(ctx context.Context, d sqldb.Executor, models []*FileExtent, allowConflict bool) error {
+func (t *fileExtentModelTable) InsertBulk(ctx context.Context, d sqldb.Executor, models []*fileExtent, allowConflict bool) error {
 	conflictSQL := ""
 	if allowConflict {
 		conflictSQL = " ON CONFLICT DO NOTHING"
@@ -273,8 +273,8 @@ func (t *fileExtentModelTable) InsertBulk(ctx context.Context, d sqldb.Executor,
 	return nil
 }
 
-func (t *fileExtentModelTable) GetFileExtentByFile(ctx context.Context, d sqldb.Executor, ns string, fileid kuid.UID, limit, offset int) (_ []FileExtent, retErr error) {
-	res := make([]FileExtent, 0, limit)
+func (t *fileExtentModelTable) GetfileExtentByFile(ctx context.Context, d sqldb.Executor, ns string, fileid kuid.UID, limit, offset int) (_ []fileExtent, retErr error) {
+	res := make([]fileExtent, 0, limit)
 	rows, err := d.QueryContext(ctx, "SELECT ns, file_id, idx, extent_id FROM "+t.TableName+" WHERE ns = ?3 AND file_id = ?4 ORDER BY idx LIMIT ?1 OFFSET ?2;", limit, offset, ns, fileid)
 	if err != nil {
 		return nil, err
@@ -285,7 +285,7 @@ func (t *fileExtentModelTable) GetFileExtentByFile(ctx context.Context, d sqldb.
 		}
 	}()
 	for rows.Next() {
-		var m FileExtent
+		var m fileExtent
 		if err := rows.Scan(&m.NS, &m.FileID, &m.Idx, &m.ExtentID); err != nil {
 			return nil, err
 		}
@@ -297,8 +297,8 @@ func (t *fileExtentModelTable) GetFileExtentByFile(ctx context.Context, d sqldb.
 	return res, nil
 }
 
-func (t *fileExtentModelTable) GetFileExtentByFileGtIdx(ctx context.Context, d sqldb.Executor, ns string, fileid kuid.UID, idx int64, limit, offset int) (_ []FileExtent, retErr error) {
-	res := make([]FileExtent, 0, limit)
+func (t *fileExtentModelTable) GetfileExtentByFileGtIdx(ctx context.Context, d sqldb.Executor, ns string, fileid kuid.UID, idx int64, limit, offset int) (_ []fileExtent, retErr error) {
+	res := make([]fileExtent, 0, limit)
 	rows, err := d.QueryContext(ctx, "SELECT ns, file_id, idx, extent_id FROM "+t.TableName+" WHERE ns = ?3 AND file_id = ?4 AND idx > ?5 ORDER BY idx LIMIT ?1 OFFSET ?2;", limit, offset, ns, fileid, idx)
 	if err != nil {
 		return nil, err
@@ -309,7 +309,7 @@ func (t *fileExtentModelTable) GetFileExtentByFileGtIdx(ctx context.Context, d s
 		}
 	}()
 	for rows.Next() {
-		var m FileExtent
+		var m fileExtent
 		if err := rows.Scan(&m.NS, &m.FileID, &m.Idx, &m.ExtentID); err != nil {
 			return nil, err
 		}

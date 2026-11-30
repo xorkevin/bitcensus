@@ -13,7 +13,7 @@ import (
 type (
 	// Repo is a content tree repository
 	Repo interface {
-		ListFiles(ctx context.Context, ns string, limit int, after string) ([]File, error)
+		ListFiles(ctx context.Context, ns string, limit int, afterName string) ([]File, error)
 		GetFile(ctx context.Context, ns, name string) (*File, error)
 		CreateNewFile(ctx context.Context, ns, name string, size int64, modtime int64) (*File, error)
 		UpdateFile(ctx context.Context, m *File) error
@@ -22,6 +22,7 @@ type (
 		CreateNewExtent(ctx context.Context, ns string) (*Extent, error)
 		UpdateExtent(ctx context.Context, m *Extent) error
 
+		ListFileExtents(ctx context.Context, ns string, fileID kuid.UID, limit int, afterIdx int64) ([]FileExtent, error)
 		CreateFileExtent(ctx context.Context, ns string, fileID kuid.UID, idx int64, extentID kuid.UID) error
 		DeleteFileExtents(ctx context.Context, ns string, fileID kuid.UID) error
 
@@ -80,14 +81,26 @@ type (
 		Checksums    string `model:"checksums"`
 	}
 
-	// FileExtent associates an extent with a file
 	//forge:model fileExtent
 	//forge:model:query fileExtent
-	FileExtent struct {
+	fileExtent struct {
 		NS       string   `model:"ns,VARCHAR(63)"`
 		FileID   kuid.UID `model:"file_id,VARCHAR(63)"`
 		Idx      int64    `model:"idx,BIGINT"`
 		ExtentID kuid.UID `model:"extent_id,VARCHAR(63) NOT NULL"`
+	}
+
+	// FileExtent associates an extent with a file
+	FileExtent struct {
+		NS           string
+		FileID       kuid.UID
+		Idx          int64
+		ExtentID     kuid.UID
+		Size         int64
+		ChunkSize    int64
+		DataChunks   int16
+		ParityChunks int16
+		Checksums    string
 	}
 )
 
@@ -106,15 +119,15 @@ func New(database sqldb.Executor, fileTable, extentTable, fileExtentTable string
 	}
 }
 
-func (r *repo) ListFiles(ctx context.Context, ns string, limit int, after string) ([]File, error) {
-	if after == "" {
+func (r *repo) ListFiles(ctx context.Context, ns string, limit int, afterName string) ([]File, error) {
+	if afterName == "" {
 		m, err := r.fileTable.GetFileAll(ctx, r.db, ns, limit, 0)
 		if err != nil {
 			return nil, kerrors.WithMsg(err, "Failed getting files")
 		}
 		return m, nil
 	}
-	m, err := r.fileTable.GetFileGtName(ctx, r.db, ns, after, limit, 0)
+	m, err := r.fileTable.GetFileGtName(ctx, r.db, ns, afterName, limit, 0)
 	if err != nil {
 		return nil, kerrors.WithMsg(err, "Failed getting files")
 	}
@@ -203,8 +216,49 @@ func (r *repo) UpdateExtent(ctx context.Context, m *Extent) error {
 	return nil
 }
 
+func (r *repo) listFileExtents(ctx context.Context, ns string, fileID kuid.UID, limit int, afterIdx int64) ([]fileExtent, error) {
+	if afterIdx < 0 {
+		m, err := r.fileExtentTable.GetfileExtentByFile(ctx, r.db, ns, fileID, limit, 0)
+		if err != nil {
+			return nil, kerrors.WithMsg(err, "Failed getting file extents")
+		}
+		return m, nil
+	}
+	m, err := r.fileExtentTable.GetfileExtentByFileGtIdx(ctx, r.db, ns, fileID, afterIdx, limit, 0)
+	if err != nil {
+		return nil, kerrors.WithMsg(err, "Failed getting file extents")
+	}
+	return m, nil
+}
+
+func (r *repo) ListFileExtents(ctx context.Context, ns string, fileID kuid.UID, limit int, afterIdx int64) ([]FileExtent, error) {
+	fileExtents, err := r.listFileExtents(ctx, ns, fileID, limit, afterIdx)
+	if err != nil {
+		return nil, err
+	}
+	extents := make([]FileExtent, 0, len(fileExtents))
+	for _, i := range fileExtents {
+		extent, err := r.extentTable.GetExtentByID(ctx, r.db, ns, i.ExtentID)
+		if err != nil {
+			return nil, kerrors.WithMsg(err, "Failed getting extent")
+		}
+		extents = append(extents, FileExtent{
+			NS:           ns,
+			FileID:       fileID,
+			Idx:          i.Idx,
+			ExtentID:     i.ExtentID,
+			Size:         extent.Size,
+			ChunkSize:    extent.ChunkSize,
+			DataChunks:   extent.DataChunks,
+			ParityChunks: extent.ParityChunks,
+			Checksums:    extent.Checksums,
+		})
+	}
+	return extents, nil
+}
+
 func (r *repo) CreateFileExtent(ctx context.Context, ns string, fileID kuid.UID, idx int64, extentID kuid.UID) error {
-	if err := r.fileExtentTable.Insert(ctx, r.db, &FileExtent{
+	if err := r.fileExtentTable.Insert(ctx, r.db, &fileExtent{
 		NS:       ns,
 		FileID:   fileID,
 		Idx:      idx,

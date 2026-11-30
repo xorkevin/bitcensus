@@ -372,39 +372,49 @@ func (c *Codec) ReadExtent(ctx context.Context, ext ExtentMeta, out []byte) erro
 	return nil
 }
 
-func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair bool) error {
+func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair bool, out []byte) (bool, error) {
 	ctx = klog.CtxWithAttrs(ctx,
 		klog.AString("ns", ext.NS),
 		klog.AString("extent", ext.ID.Base64()),
 	)
+	if out != nil && len(out) < int(ext.LogicalSize) {
+		return false, kerrors.WithMsg(nil, "Extent size exceeds output buffer size")
+	}
 	damagedChunkCount, loadedAll, err := c.readExtentIntoBuffer(ctx, ext, true)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if damagedChunkCount > 0 {
-		c.l.Warn(ctx, "Extent has damaged chunks",
-			klog.AInt("damaged_count", damagedChunkCount),
-			klog.AInt("total_count", len(c.workingChunks)),
-		)
-		if repair {
-			if !loadedAll {
-				return kerrors.WithMsg(nil, "Cannot reconstruct extent since did not load all chunks")
-			}
-			if err := c.reconstructExtentInBuffer(ctx, damagedChunkCount); err != nil {
-				return err
-			}
-			if err := c.repairExtentInBuffer(ctx, ext); err != nil {
-				return err
-			}
-			c.l.Info(ctx, "Repaired extent chunks",
-				klog.AInt("damaged_count", damagedChunkCount),
-				klog.AInt("total_count", len(c.workingChunks)),
-			)
-		}
-	} else {
+	if damagedChunkCount == 0 {
 		c.l.Debug(ctx, "Extent chunks verified",
 			klog.AInt("total_count", len(c.workingChunks)),
 		)
+		if out != nil {
+			copy(out[:ext.LogicalSize], c.workingChunkBuf)
+		}
+		return true, nil
 	}
-	return nil
+	c.l.Warn(ctx, "Extent has damaged chunks",
+		klog.AInt("damaged_count", damagedChunkCount),
+		klog.AInt("total_count", len(c.workingChunks)),
+	)
+	if !repair {
+		return false, nil
+	}
+	if !loadedAll {
+		return false, kerrors.WithMsg(nil, "Cannot reconstruct extent since did not load all chunks")
+	}
+	if err := c.reconstructExtentInBuffer(ctx, damagedChunkCount); err != nil {
+		return false, err
+	}
+	if err := c.repairExtentInBuffer(ctx, ext); err != nil {
+		return false, err
+	}
+	c.l.Info(ctx, "Repaired extent chunks",
+		klog.AInt("damaged_count", damagedChunkCount),
+		klog.AInt("total_count", len(c.workingChunks)),
+	)
+	if out != nil {
+		copy(out[:ext.LogicalSize], c.workingChunkBuf)
+	}
+	return true, nil
 }

@@ -203,7 +203,7 @@
         ]
       },
       "queries": {
-        "FileExtent": [
+        "fileExtent": [
           {
             "kind": "getgroupeq",
             "name": "ByFile",
