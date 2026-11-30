@@ -377,17 +377,17 @@ func (c *Codec) ReadExtent(ctx context.Context, ext ExtentMeta, out []byte) erro
 	return nil
 }
 
-func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair, repairParity bool, out []byte) (bool, error) {
+func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair, repairParity bool, out []byte) (bool, bool, error) {
 	ctx = klog.CtxWithAttrs(ctx,
 		klog.AString("ns", ext.NS),
 		klog.AString("extent", ext.ID.Base64()),
 	)
 	if out != nil && len(out) < int(ext.LogicalSize) {
-		return false, kerrors.WithMsg(nil, "Extent size exceeds output buffer size")
+		return false, false, kerrors.WithMsg(nil, "Extent size exceeds output buffer size")
 	}
 	damagedChunkCount, damagedDataChunkCount, loadedAll, err := c.readExtentIntoBuffer(ctx, ext, true)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if damagedChunkCount == 0 {
 		c.l.Debug(ctx, "Extent chunks verified",
@@ -396,7 +396,7 @@ func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair, repair
 		if out != nil {
 			copy(out[:ext.LogicalSize], c.workingChunkBuf)
 		}
-		return true, nil
+		return true, false, nil
 	}
 	c.l.Warn(ctx, "Extent has damaged chunks",
 		klog.AInt("damaged_data_count", damagedDataChunkCount),
@@ -405,20 +405,20 @@ func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair, repair
 	)
 	if !repair {
 		if damagedDataChunkCount != 0 {
-			return false, nil
+			return false, false, nil
 		}
 		if !repairParity {
-			return false, nil
+			return false, false, nil
 		}
 	}
 	if !loadedAll {
-		return false, kerrors.WithMsg(nil, "Cannot reconstruct extent since did not load all chunks")
+		return false, false, kerrors.WithMsg(nil, "Cannot reconstruct extent since did not load all chunks")
 	}
 	if err := c.reconstructExtentInBuffer(ctx, damagedChunkCount); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if err := c.repairExtentInBuffer(ctx, ext); err != nil {
-		return false, err
+		return false, false, err
 	}
 	c.l.Info(ctx, "Repaired extent chunks",
 		klog.AInt("damaged_data_count", damagedDataChunkCount),
@@ -428,5 +428,5 @@ func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair, repair
 	if out != nil {
 		copy(out[:ext.LogicalSize], c.workingChunkBuf)
 	}
-	return true, nil
+	return true, true, nil
 }

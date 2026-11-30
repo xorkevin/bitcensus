@@ -273,55 +273,15 @@ func (t *fileExtentModelTable) InsertBulk(ctx context.Context, d sqldb.Executor,
 	return nil
 }
 
-func (t *fileExtentModelTable) GetfileExtentByFile(ctx context.Context, d sqldb.Executor, ns string, fileid kuid.UID, limit, offset int) (_ []fileExtent, retErr error) {
-	res := make([]fileExtent, 0, limit)
-	rows, err := d.QueryContext(ctx, "SELECT ns, file_id, idx, extent_id FROM "+t.TableName+" WHERE ns = ?3 AND file_id = ?4 ORDER BY idx LIMIT ?1 OFFSET ?2;", limit, offset, ns, fileid)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err := rows.Close(); err != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("Failed to close db rows: %w", err))
-		}
-	}()
-	for rows.Next() {
-		var m fileExtent
-		if err := rows.Scan(&m.NS, &m.FileID, &m.Idx, &m.ExtentID); err != nil {
-			return nil, err
-		}
-		res = append(res, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return res, nil
-}
-
-func (t *fileExtentModelTable) GetfileExtentByFileGtIdx(ctx context.Context, d sqldb.Executor, ns string, fileid kuid.UID, idx int64, limit, offset int) (_ []fileExtent, retErr error) {
-	res := make([]fileExtent, 0, limit)
-	rows, err := d.QueryContext(ctx, "SELECT ns, file_id, idx, extent_id FROM "+t.TableName+" WHERE ns = ?3 AND file_id = ?4 AND idx > ?5 ORDER BY idx LIMIT ?1 OFFSET ?2;", limit, offset, ns, fileid, idx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err := rows.Close(); err != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("Failed to close db rows: %w", err))
-		}
-	}()
-	for rows.Next() {
-		var m fileExtent
-		if err := rows.Scan(&m.NS, &m.FileID, &m.Idx, &m.ExtentID); err != nil {
-			return nil, err
-		}
-		res = append(res, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return res, nil
-}
-
 func (t *fileExtentModelTable) DelByFile(ctx context.Context, d sqldb.Executor, ns string, fileid kuid.UID) error {
 	_, err := d.ExecContext(ctx, "DELETE FROM "+t.TableName+" WHERE ns = ?1 AND file_id = ?2;", ns, fileid)
 	return err
+}
+
+func (t *fileExtentModelTable) GetfileExtentExtentIDPropsByIdx(ctx context.Context, d sqldb.Executor, ns string, fileid kuid.UID, idx int64) (*fileExtentExtentIDProps, error) {
+	m := &fileExtentExtentIDProps{}
+	if err := d.QueryRowContext(ctx, "SELECT extent_id FROM "+t.TableName+" WHERE ns = ?1 AND file_id = ?2 AND idx = ?3;", ns, fileid, idx).Scan(&m.ExtentID); err != nil {
+		return nil, err
+	}
+	return m, nil
 }

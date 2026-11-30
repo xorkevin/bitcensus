@@ -39,6 +39,7 @@ type (
 
 	VerifyFlags struct {
 		UpdateParity bool
+		Repair       bool
 	}
 )
 
@@ -61,7 +62,7 @@ func hashBytesToStr(b []byte) string {
 	return hashPrefix + base64.RawURLEncoding.EncodeToString(b)
 }
 
-func (s *Service) hashFile(ctx context.Context, ns string, fileID kuid.UID, f io.Reader, origSize int64) (string, int64, error) {
+func (s *Service) hashFile(ctx context.Context, f io.Reader, origSize int64) (string, int64, error) {
 	hasher, err := blake2b.New512(nil)
 	if err != nil {
 		return "", 0, kerrors.WithMsg(err, "Failed creating hasher")
@@ -139,7 +140,7 @@ func (s *Service) encodeFile(ctx context.Context, ns string, fileID kuid.UID, co
 		klog.AString("size", bytefmt.ToString(float64(fileSizeAcc))),
 		klog.ADuration("duration", logDuration),
 		klog.AString("datarate", bytefmt.HumanRate(fileSizeAcc, logDuration)),
-		klog.AInt64("extents", fileExtentCountAcc),
+		klog.AInt64("extent_count", fileExtentCountAcc),
 	)
 	if fileSizeAcc != origSize {
 		s.l.Warn(ctx, "File size changed during encoding",
@@ -220,6 +221,7 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 		} else {
 			fileValid, skipped, err := s.VerifyFile(ctx, ns, fpath, VerifyFlags{
 				UpdateParity: true,
+				Repair:       false,
 			})
 			if err != nil {
 				return false, err
@@ -251,7 +253,7 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 	if codec == nil {
 		// do not modify extents to change the least metadata to accomodate for
 		// config changes
-		fileHash, fileSizeAcc, err := s.hashFile(ctx, ns, file.ID, fileReader, info.Size())
+		fileHash, fileSizeAcc, err := s.hashFile(ctx, fileReader, info.Size())
 		if err != nil {
 			return false, err
 		}
@@ -292,58 +294,49 @@ func (s *Service) ensureWorkingBufSize(targetSize int) {
 	}
 }
 
-const (
-	sqliteBatchSize = 64
-)
-
-func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.UID, codec *extentstore.Codec, origSize int64, repairParity bool) (string, int64, int64, bool, error) {
+func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.UID, codec *extentstore.Codec, extentCount int64, origSize int64, repair, repairParity bool) (string, int64, bool, error) {
 	hasher, err := blake2b.New512(nil)
 	if err != nil {
-		return "", 0, 0, false, kerrors.WithMsg(err, "Failed creating hasher")
+		return "", 0, false, kerrors.WithMsg(err, "Failed creating hasher")
 	}
 
 	fileSizeAcc := int64(0)
-	fileExtentCountAcc := int64(0)
-	invalidExtents := 0
+	repairedExtents := int64(0)
+	invalidExtents := int64(0)
 	logStartTime := time.Now()
-	cursor := int64(-1)
-	for {
-		extents, err := s.model.ListFileExtents(ctx, ns, fileID, sqliteBatchSize, cursor)
+	for extIdx := range extentCount {
+		ext, err := s.model.GetFileExtent(ctx, ns, fileID, extIdx)
 		if err != nil {
-			return "", fileSizeAcc, fileExtentCountAcc, false, kerrors.WithMsg(err, "Failed listing file extents")
+			return "", fileSizeAcc, false, kerrors.WithMsg(err, "Failed getting file extent")
 		}
-		if len(extents) == 0 {
-			break
+		extmeta := extentstore.ExtentMeta{
+			NS:               ns,
+			ID:               ext.ExtentID,
+			LogicalSize:      uint32(ext.Size),
+			ChunkSize:        uint32(ext.ChunkSize),
+			DataChunkCount:   uint8(ext.DataChunks),
+			ParityChunkCount: uint8(ext.ParityChunks),
 		}
-		for _, ext := range extents {
-			extmeta := extentstore.ExtentMeta{
-				NS:               ns,
-				ID:               ext.ExtentID,
-				LogicalSize:      uint32(ext.Size),
-				ChunkSize:        uint32(ext.ChunkSize),
-				DataChunkCount:   uint8(ext.DataChunks),
-				ParityChunkCount: uint8(ext.ParityChunks),
-			}
-			if err := json.Unmarshal([]byte(ext.Checksums), &extmeta.Checksums); err != nil {
-				return "", fileSizeAcc, fileExtentCountAcc, false, kerrors.WithMsg(err, "Failed unmarshaling extent checksums")
-			}
-			s.ensureWorkingBufSize(int(extmeta.ChunkSize) * (int(extmeta.DataChunkCount) + int(extmeta.ParityChunkCount)))
-			extdatabuf := s.workingBuf[:extmeta.LogicalSize]
-			extentValid, err := codec.VerifyExtent(ctx, extmeta, false, repairParity, extdatabuf)
-			if err != nil {
-				return "", fileSizeAcc, fileExtentCountAcc, false, kerrors.WithMsg(err, "Failed to verify extent")
-			}
-			fileSizeAcc += ext.Size
-			fileExtentCountAcc++
-			if !extentValid {
-				invalidExtents++
-			}
-			if _, err := hasher.Write(extdatabuf); err != nil {
-				return "", fileSizeAcc, fileExtentCountAcc, false, kerrors.WithMsg(err, "Failed updating file hash")
-			}
+		if err := json.Unmarshal([]byte(ext.Checksums), &extmeta.Checksums); err != nil {
+			return "", fileSizeAcc, false, kerrors.WithMsg(err, "Failed unmarshaling extent checksums")
 		}
-		if len(extents) < sqliteBatchSize {
-			break
+
+		s.ensureWorkingBufSize(int(extmeta.ChunkSize) * (int(extmeta.DataChunkCount) + int(extmeta.ParityChunkCount)))
+
+		extdatabuf := s.workingBuf[:extmeta.LogicalSize]
+		extentValid, repairedExtent, err := codec.VerifyExtent(ctx, extmeta, repair, repairParity, extdatabuf)
+		if err != nil {
+			return "", fileSizeAcc, false, kerrors.WithMsg(err, "Failed to verify extent")
+		}
+		fileSizeAcc += ext.Size
+		if repairedExtent {
+			repairedExtents++
+		}
+		if !extentValid {
+			invalidExtents++
+		}
+		if _, err := hasher.Write(extdatabuf); err != nil {
+			return "", fileSizeAcc, false, kerrors.WithMsg(err, "Failed updating file hash")
 		}
 	}
 	logDuration := time.Since(logStartTime)
@@ -352,24 +345,26 @@ func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.
 			klog.AString("size", bytefmt.ToString(float64(fileSizeAcc))),
 			klog.ADuration("duration", logDuration),
 			klog.AString("datarate", bytefmt.HumanRate(fileSizeAcc, logDuration)),
-			klog.AInt64("extents", fileExtentCountAcc),
+			klog.AInt64("repaired_count", repairedExtents),
+			klog.AInt64("total_count", extentCount),
 		)
 	} else {
-		s.l.Info(ctx, "Found invalid file extents",
+		s.l.Warn(ctx, "Found invalid file extents",
 			klog.AString("size", bytefmt.ToString(float64(fileSizeAcc))),
 			klog.ADuration("duration", logDuration),
 			klog.AString("datarate", bytefmt.HumanRate(fileSizeAcc, logDuration)),
-			klog.AInt("invalid", invalidExtents),
-			klog.AInt64("extents", fileExtentCountAcc),
+			klog.AInt64("invalid_count", invalidExtents),
+			klog.AInt64("repaired_count", repairedExtents),
+			klog.AInt64("total_count", extentCount),
 		)
 	}
 	if fileSizeAcc != origSize {
-		s.l.Warn(ctx, "File size changed during verification",
+		s.l.Warn(ctx, "File size changed during verifying extents",
 			klog.AInt64("before", origSize),
 			klog.AInt64("after", fileSizeAcc),
 		)
 	}
-	return hashBytesToStr(hasher.Sum(nil)), fileSizeAcc, fileExtentCountAcc, invalidExtents == 0, nil
+	return hashBytesToStr(hasher.Sum(nil)), fileSizeAcc, invalidExtents == 0, nil
 }
 
 func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags VerifyFlags) (bool, bool, error) {
@@ -443,7 +438,7 @@ func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags Verify
 			}
 		}()
 
-		fileHash, fileSizeAcc, err := s.hashFile(ctx, ns, file.ID, fileReader, file.Size)
+		fileHash, fileSizeAcc, err := s.hashFile(ctx, fileReader, file.Size)
 		if err != nil {
 			return false, false, err
 		}
@@ -455,7 +450,7 @@ func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags Verify
 			return false, false, nil
 		}
 	} else {
-		fileHash, fileSizeAcc, fileExtentCountAcc, extentsValid, err := s.verifyFileExtents(ctx, ns, file.ID, codec, info.Size(), flags.UpdateParity)
+		fileHash, fileSizeAcc, extentsValid, err := s.verifyFileExtents(ctx, ns, file.ID, codec, file.ExtentCount, info.Size(), flags.Repair, flags.UpdateParity)
 		if err != nil {
 			return false, false, err
 		}
@@ -464,10 +459,6 @@ func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags Verify
 		}
 		if fileHash != file.Hash {
 			s.l.Warn(ctx, "File hash differs")
-			return false, false, nil
-		}
-		if fileExtentCountAcc != file.ExtentCount {
-			s.l.Warn(ctx, "File extent count differs")
 			return false, false, nil
 		}
 		if !extentsValid {
