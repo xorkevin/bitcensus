@@ -159,9 +159,10 @@ func (c *Codec) EncodeAndPut(
 	if nRead == 0 {
 		return ExtentMeta{}, true, nil
 	}
-
-	// zero out remaining bytes so that encoding produces correct parity
-	clear(c.workingChunkBuf[nRead:c.workingDataBytes])
+	if isEOF {
+		// zero out remaining bytes so that encoding produces correct parity
+		clear(c.workingChunkBuf[nRead:c.workingDataBytes])
+	}
 
 	if err := c.enc.Encode(c.workingChunks); err != nil {
 		return ExtentMeta{}, false, kerrors.WithMsg(err, "Failed encoding chunks")

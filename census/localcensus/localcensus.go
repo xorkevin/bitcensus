@@ -39,7 +39,7 @@ type (
 	}
 
 	VerifyFlags struct {
-		UpdateParity bool
+		RepairParity bool
 		Repair       bool
 	}
 )
@@ -221,7 +221,7 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 			s.l.Warn(ctx, "Size mismatch - updating")
 		} else {
 			fileValid, skipped, err := s.VerifyFile(ctx, ns, fpath, VerifyFlags{
-				UpdateParity: true,
+				RepairParity: true,
 				Repair:       false,
 			})
 			if err != nil {
@@ -289,13 +289,14 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 	return true, nil
 }
 
-func (s *Service) ensureWorkingBufSize(targetSize int) {
+func (s *Service) getWorkingBuf(targetSize int) []byte {
 	if len(s.workingBuf) < targetSize {
 		s.workingBuf = make([]byte, targetSize)
 	}
+	return s.workingBuf
 }
 
-func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.UID, codec *extentstore.Codec, fileSize int64, extentCount int64, repair, repairParity bool) (string, int64, int64, bool, error) {
+func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.UID, codec *extentstore.Codec, fileSize int64, extentCount int64, flags VerifyFlags) (string, int64, int64, bool, error) {
 	hasher, err := blake2b.New512(nil)
 	if err != nil {
 		return "", 0, 0, false, kerrors.WithMsg(err, "Failed creating hasher")
@@ -327,10 +328,8 @@ func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.
 			return "", fileSizeAcc, extentCountAcc, false, kerrors.WithMsg(err, "Failed unmarshaling extent checksums")
 		}
 
-		s.ensureWorkingBufSize(int(extmeta.ChunkSize) * (int(extmeta.DataChunkCount) + int(extmeta.ParityChunkCount)))
-
-		extdatabuf := s.workingBuf[:extmeta.LogicalSize]
-		extentValid, repairedExtent, err := codec.VerifyExtent(ctx, extmeta, repair, repairParity, extdatabuf)
+		extdatabuf := s.getWorkingBuf(int(extmeta.ChunkSize) * (int(extmeta.DataChunkCount) + int(extmeta.ParityChunkCount)))[:extmeta.LogicalSize]
+		extentValid, repairedExtent, err := codec.VerifyExtent(ctx, extmeta, flags.Repair, flags.RepairParity, extdatabuf)
 		if err != nil {
 			return "", fileSizeAcc, extentCountAcc, false, kerrors.WithMsg(err, "Failed to verify extent")
 		}
@@ -463,7 +462,7 @@ func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags Verify
 			return false, false, nil
 		}
 	} else {
-		fileHash, fileSizeAcc, extentCountAcc, extentsValid, err := s.verifyFileExtents(ctx, ns, file.ID, codec, file.Size, file.ExtentCount, flags.Repair, flags.UpdateParity)
+		fileHash, fileSizeAcc, extentCountAcc, extentsValid, err := s.verifyFileExtents(ctx, ns, file.ID, codec, file.Size, file.ExtentCount, flags)
 		if err != nil {
 			return false, false, err
 		}

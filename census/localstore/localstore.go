@@ -185,16 +185,15 @@ func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []b
 		if _, err := fileReadSeeker.Seek(fileExtent.Offset, io.SeekStart); err != nil {
 			return chunkstore.GetChunkMeta{}, kerrors.WithMsg(err, "Failed seeking file")
 		}
-		nRead, err := io.ReadFull(fileReadSeeker, out)
-		if err != nil {
+		if nRead, err := io.ReadFull(fileReadSeeker, out); err != nil {
 			if !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
 				return chunkstore.GetChunkMeta{}, kerrors.WithMsg(err, "Failed reading file")
 			}
+			// zero out remaining bytes as if reading the full original stored chunk
+			clear(out[nRead:])
 		}
-		// zero out remaining bytes as if reading the full original stored chunk
-		clear(out[nRead:])
 		return chunkstore.GetChunkMeta{
-			Size: uint32(nRead),
+			Size: uint32(len(out)),
 		}, nil
 	}
 
