@@ -19,18 +19,18 @@ import (
 )
 
 type InPlaceFSStore struct {
-	l             *klog.LevelLogger
-	parityChunkFS fs.FS
-	rootDirs      map[string]fs.FS
-	model         localfilemodel.Repo
+	l          *klog.LevelLogger
+	parityDirs map[string]fs.FS
+	rootDirs   map[string]fs.FS
+	model      localfilemodel.Repo
 }
 
-func NewInPlaceFSStore(log klog.Logger, parityChunkFS fs.FS, rootDirs map[string]fs.FS, model localfilemodel.Repo) *InPlaceFSStore {
+func NewInPlaceFSStore(log klog.Logger, parityDirs, rootDirs map[string]fs.FS, model localfilemodel.Repo) *InPlaceFSStore {
 	return &InPlaceFSStore{
-		l:             klog.NewLevelLogger(log),
-		parityChunkFS: parityChunkFS,
-		rootDirs:      rootDirs,
-		model:         model,
+		l:          klog.NewLevelLogger(log),
+		parityDirs: parityDirs,
+		rootDirs:   rootDirs,
+		model:      model,
 	}
 }
 
@@ -116,23 +116,27 @@ func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in
 		return nil
 	}
 
+	parityDir, ok := s.parityDirs[id.NS]
+	if !ok {
+		return kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", id.NS))
+	}
 	chunkfpath := chunkPath(id, false)
 	tmpchunkfpath := chunkPath(id, true)
-	abschunkfpath, err := kfs.FullFilePath(s.parityChunkFS, chunkfpath)
+	abschunkfpath, err := kfs.FullFilePath(parityDir, chunkfpath)
 	if err != nil {
 		return kerrors.WithMsg(err, "Failed computing chunk file abs path")
 	}
-	abstmpchunkfpath, err := kfs.FullFilePath(s.parityChunkFS, tmpchunkfpath)
+	abstmpchunkfpath, err := kfs.FullFilePath(parityDir, tmpchunkfpath)
 	if err != nil {
 		return kerrors.WithMsg(err, "Failed computing tmp chunk file abs path")
 	}
-	if err := kfs.WriteFile(s.parityChunkFS, tmpchunkfpath, in, 0o666); err != nil {
+	if err := kfs.WriteFile(parityDir, tmpchunkfpath, in, 0o666); err != nil {
 		return kerrors.WithMsg(err, "Failed writing tmp chunk file")
 	}
 	tmpFileExists := true
 	defer func() {
 		if tmpFileExists {
-			if err := kfs.Remove(s.parityChunkFS, tmpchunkfpath); err != nil {
+			if err := kfs.Remove(parityDir, tmpchunkfpath); err != nil {
 				s.l.Err(ctx, kerrors.WithMsg(err, "Failed to remove tmp chunk file"),
 					klog.AString("tmpchunkfpath", tmpchunkfpath),
 				)
@@ -197,8 +201,12 @@ func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []b
 		}, nil
 	}
 
+	parityDir, ok := s.parityDirs[id.NS]
+	if !ok {
+		return chunkstore.GetChunkMeta{}, kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", id.NS))
+	}
 	chunkfpath := chunkPath(id, false)
-	info, err := fs.Stat(s.parityChunkFS, chunkfpath)
+	info, err := fs.Stat(parityDir, chunkfpath)
 	if err != nil {
 		return chunkstore.GetChunkMeta{}, kerrors.WithMsg(err, "Failed to stat chunk file")
 	}
@@ -206,7 +214,7 @@ func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []b
 	if size > int64(len(out)) {
 		return chunkstore.GetChunkMeta{}, kerrors.WithMsg(nil, "Chunk size exceeds output buffer size")
 	}
-	f, err := s.parityChunkFS.Open(chunkfpath)
+	f, err := parityDir.Open(chunkfpath)
 	if err != nil {
 		return chunkstore.GetChunkMeta{}, kerrors.WithMsg(err, "Failed to open chunk file")
 	}
@@ -234,20 +242,28 @@ func (s *InPlaceFSStore) Delete(ctx context.Context, id chunkstore.ChunkID) erro
 		return nil
 	}
 
+	parityDir, ok := s.parityDirs[id.NS]
+	if !ok {
+		return kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", id.NS))
+	}
 	chunkfpath := chunkPath(id, false)
 	tmpchunkfpath := chunkPath(id, true)
-	if err := kfs.Remove(s.parityChunkFS, chunkfpath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := kfs.Remove(parityDir, chunkfpath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return kerrors.WithMsg(err, "Failed to remove chunk file")
 	}
-	if err := kfs.Remove(s.parityChunkFS, tmpchunkfpath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := kfs.Remove(parityDir, tmpchunkfpath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return kerrors.WithMsg(err, "Failed to remove chunk file")
 	}
 	return nil
 }
 
 func (s *InPlaceFSStore) DeleteExtent(ctx context.Context, ns string, extentID kuid.UID) error {
+	parityDir, ok := s.parityDirs[ns]
+	if !ok {
+		return kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", ns))
+	}
 	extentdirpath := extentPath(ns, extentID)
-	entries, err := fs.ReadDir(s.parityChunkFS, extentdirpath)
+	entries, err := fs.ReadDir(parityDir, extentdirpath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -256,11 +272,11 @@ func (s *InPlaceFSStore) DeleteExtent(ctx context.Context, ns string, extentID k
 	}
 	for _, i := range entries {
 		extentdirentry := path.Join(extentdirpath, i.Name())
-		if err := kfs.Remove(s.parityChunkFS, extentdirentry); err != nil {
+		if err := kfs.Remove(parityDir, extentdirentry); err != nil {
 			return kerrors.WithMsg(err, "Failed to remove extent dir entry")
 		}
 	}
-	if err := kfs.Remove(s.parityChunkFS, extentdirpath); err != nil {
+	if err := kfs.Remove(parityDir, extentdirpath); err != nil {
 		return kerrors.WithMsg(err, "Failed to remove extent dir")
 	}
 	return nil
