@@ -149,6 +149,14 @@ func (r *repo) GetFile(ctx context.Context, ns, name string) (*File, error) {
 	return m, nil
 }
 
+func (r *repo) GetFileByID(ctx context.Context, ns string, id kuid.UID) (*File, error) {
+	m, err := r.fileTable.GetFileByID(ctx, r.db, ns, id)
+	if err != nil {
+		return nil, kerrors.WithMsg(err, "Failed getting file")
+	}
+	return m, nil
+}
+
 func (r *repo) CreateNewFile(ctx context.Context, ns, name string, size int64, modtime int64) (*File, error) {
 	id, err := kuid.New()
 	if err != nil {
