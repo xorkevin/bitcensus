@@ -15,19 +15,16 @@ import (
 	"xorkevin.dev/bitcensus/util/kuid"
 	"xorkevin.dev/kerrors"
 	"xorkevin.dev/kfs"
-	"xorkevin.dev/klog"
 )
 
 type InPlaceFSStore struct {
-	l          *klog.LevelLogger
 	parityDirs map[string]fs.FS
 	rootDirs   map[string]fs.FS
 	model      localfilemodel.Repo
 }
 
-func NewInPlaceFSStore(log klog.Logger, parityDirs, rootDirs map[string]fs.FS, model localfilemodel.Repo) *InPlaceFSStore {
+func NewInPlaceFSStore(parityDirs, rootDirs map[string]fs.FS, model localfilemodel.Repo) *InPlaceFSStore {
 	return &InPlaceFSStore{
-		l:          klog.NewLevelLogger(log),
 		parityDirs: parityDirs,
 		rootDirs:   rootDirs,
 		model:      model,
@@ -74,7 +71,7 @@ func chunkPath(id chunkstore.ChunkID, tmp bool) string {
 	)
 }
 
-func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in []byte, repair bool) error {
+func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in []byte, repair bool) (retErr error) {
 	if !id.Parity {
 		if !repair {
 			return nil
@@ -100,7 +97,7 @@ func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in
 		}
 		defer func() {
 			if err := fileWriter.Close(); err != nil {
-				s.l.Err(ctx, kerrors.WithMsg(err, "Failed closing file"))
+				retErr = errors.Join(retErr, kerrors.WithMsg(err, "Failed closing file"))
 			}
 		}()
 		fileWriteSeeker, ok := fileWriter.(io.WriteSeeker)
@@ -137,9 +134,7 @@ func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in
 	defer func() {
 		if tmpFileExists {
 			if err := kfs.Remove(parityDir, tmpchunkfpath); err != nil {
-				s.l.Err(ctx, kerrors.WithMsg(err, "Failed to remove tmp chunk file"),
-					klog.AString("tmpchunkfpath", tmpchunkfpath),
-				)
+				retErr = errors.Join(retErr, kerrors.WithMsg(err, "Failed to remove tmp chunk file"))
 			}
 		}
 	}()
@@ -159,7 +154,7 @@ func (s *InPlaceFSStore) Put(ctx context.Context, chunks []chunkstore.PutChunkAr
 	return nil
 }
 
-func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []byte) (chunkstore.GetChunkMeta, error) {
+func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []byte) (retChunkMeta chunkstore.GetChunkMeta, retErr error) {
 	if !id.Parity {
 		rootDir, ok := s.rootDirs[id.NS]
 		if !ok {
@@ -179,7 +174,7 @@ func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []b
 		}
 		defer func() {
 			if err := fileReader.Close(); err != nil {
-				s.l.Err(ctx, kerrors.WithMsg(err, "Failed closing file"))
+				retErr = errors.Join(retErr, kerrors.WithMsg(err, "Failed closing file"))
 			}
 		}()
 		fileReadSeeker, ok := fileReader.(io.ReadSeeker)
@@ -220,9 +215,7 @@ func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []b
 	}
 	defer func() {
 		if err := f.Close(); err != nil {
-			s.l.Err(ctx, kerrors.WithMsg(err, "Failed to close chunk file"),
-				klog.AString("chunkfpath", chunkfpath),
-			)
+			retErr = errors.Join(retErr, kerrors.WithMsg(err, "Failed to close chunk file"))
 		}
 	}()
 	if _, err := io.ReadFull(f, out); err != nil {

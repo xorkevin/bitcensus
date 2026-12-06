@@ -8,51 +8,192 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/blake2b"
 	"xorkevin.dev/bitcensus/census/localfilemodel"
-	"xorkevin.dev/bitcensus/chunkstore"
+	"xorkevin.dev/bitcensus/census/localstore"
 	"xorkevin.dev/bitcensus/dbsql"
 	"xorkevin.dev/bitcensus/extentstore"
 	"xorkevin.dev/bitcensus/util/bytefmt"
 	"xorkevin.dev/bitcensus/util/kuid"
 	"xorkevin.dev/kerrors"
+	"xorkevin.dev/kfs"
 	"xorkevin.dev/klog"
 )
 
 type (
 	Service struct {
 		l          *klog.LevelLogger
+		cfg        Config
+		repoNames  []string
+		model      localfilemodel.Repo
+		dbCloser   io.Closer
 		rootDirs   map[string]fs.FS
 		codecs     map[string]*extentstore.Codec
-		store      chunkstore.Store
-		model      localfilemodel.Repo
 		workingBuf []byte
+	}
+
+	Config struct {
+		Repos   map[string]RepoConfig `mapstructure:"repos"`
+		DataDir string                `mapstructure:"datadir"`
+	}
+
+	RepoConfig struct {
+		Root   string          `mapstructure:"root"`
+		Dirs   []RepoDirConfig `mapstructure:"dirs"`
+		Parity ParityConfig    `mapstructure:"parity"`
+	}
+
+	RepoDirConfig struct {
+		Exact bool   `mapstructure:"exact"`
+		Path  string `mapstructure:"path"`
+		Match string `mapstructure:"match"`
+	}
+
+	ParityConfig struct {
+		Dir          string `mapstructure:"dir"`
+		ChunkSize    string `mapstructure:"chunksize"`
+		DataShards   uint64 `mapstructure:"datashards"`
+		ParityShards uint64 `mapstructure:"parityshards"`
 	}
 
 	IngestFlags struct {
 		DryRun      bool
 		Update      bool
 		ForceVerify bool
+		Prune       bool
 	}
 
 	VerifyFlags struct {
-		RepairParity bool
-		Repair       bool
+		Before   time.Time
+		Repair   bool
+		ReadOnly bool
 	}
 )
 
-func NewService(log klog.Logger, rootDirs map[string]fs.FS, codecs map[string]*extentstore.Codec, store chunkstore.Store, model localfilemodel.Repo) *Service {
-	return &Service{
+func NewService(log klog.Logger, cfg Config) (*Service, error) {
+	s := &Service{
 		l:          klog.NewLevelLogger(log),
-		rootDirs:   rootDirs,
-		codecs:     codecs,
-		store:      store,
-		model:      model,
+		cfg:        cfg,
+		repoNames:  make([]string, 0, len(cfg.Repos)),
 		workingBuf: nil,
 	}
+	for k := range s.cfg.Repos {
+		s.repoNames = append(s.repoNames, k)
+	}
+	slices.Sort(s.repoNames)
+	if err := s.initLocalFileModel(); err != nil {
+		return nil, err
+	}
+	if err := s.initRepos(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Service) Close() (retErr error) {
+	if s.dbCloser != nil {
+		if err := s.Close(); err != nil {
+			retErr = errors.Join(retErr, kerrors.WithMsg(err, "Failed closing db"))
+		}
+	}
+	return
+}
+
+func (s *Service) initLocalFileModel() error {
+	// url must be in the form of
+	// file:rel/path/to/file.db?optquery=value&otheroptquery=value
+	dbDir := path.Join(s.cfg.DataDir, "db")
+	u := path.Join(dbDir, "localcensus.db")
+	q := url.Values{}
+	q.Set("mode", "rwc")
+	q.Set("_busy_timeout", "5000")
+	q.Set("_journal_mode", "WAL")
+	dsn := fmt.Sprintf("file:%s?%s", filepath.FromSlash(u), q.Encode())
+	if err := os.MkdirAll(filepath.FromSlash(dbDir), 0o777); err != nil {
+		return kerrors.WithMsg(err, "Failed to mkdir for db")
+	}
+	d := dbsql.NewSQLClient(s.l.Logger.Sublogger("db"), dsn)
+	if err := d.Init(); err != nil {
+		return kerrors.WithMsg(err, "Failed to init sqlite db client")
+	}
+	s.model = localfilemodel.New(d, "files", "exts", "fexts")
+	s.dbCloser = d
+	s.l.Info(context.Background(), "Using local file model",
+		klog.AString("db.engine", "sqlite"),
+		klog.AString("db.file", u),
+	)
+	return nil
+}
+
+func (c ParityConfig) getParityOpts() (extentstore.CodecSpec, error) {
+	chunkSize, err := bytefmt.ToBytes(c.ChunkSize)
+	if err != nil {
+		return extentstore.CodecSpec{}, kerrors.WithMsg(err, "Invalid chunk size")
+	}
+	if chunkSize == 0 {
+		return extentstore.CodecSpec{}, kerrors.WithMsg(nil, "Invalid chunk size")
+	}
+	if chunkSize > 1<<28 {
+		return extentstore.CodecSpec{}, kerrors.WithMsg(nil, "Chunk size must be at most 256 MiB")
+	}
+	if c.DataShards == 0 {
+		return extentstore.CodecSpec{}, kerrors.WithMsg(nil, "Invalid data shards")
+	}
+	if c.ParityShards == 0 {
+		return extentstore.CodecSpec{}, kerrors.WithMsg(nil, "Invalid parity shards")
+	}
+	if c.DataShards+c.ParityShards > 255 {
+		return extentstore.CodecSpec{}, kerrors.WithMsg(nil, "Total chunks must be at most 255")
+	}
+	return extentstore.CodecSpec{
+		ChunkSize:        uint32(chunkSize),
+		DataChunkCount:   uint8(c.DataShards),
+		ParityChunkCount: uint8(c.ParityShards),
+	}, nil
+}
+
+func (s *Service) initRepos() error {
+	s.rootDirs = make(map[string]fs.FS, len(s.repoNames))
+	parityDirs := make(map[string]fs.FS, len(s.repoNames))
+	for _, k := range s.repoNames {
+		cfg := s.cfg.Repos[k]
+		s.rootDirs[k] = kfs.DirFS(cfg.Root)
+		if cfg.Parity.Dir != "" {
+			parityDirs[k] = kfs.DirFS(cfg.Parity.Dir)
+		}
+	}
+	store := localstore.NewInPlaceFSStore(parityDirs, s.rootDirs, s.model)
+	s.codecs = make(map[string]*extentstore.Codec)
+	codecCache := map[extentstore.CodecSpec]*extentstore.Codec{}
+	for _, k := range s.repoNames {
+		cfg := s.cfg.Repos[k]
+		if cfg.Parity.Dir != "" {
+			spec, err := cfg.Parity.getParityOpts()
+			if err != nil {
+				return err
+			}
+			codec, ok := codecCache[spec]
+			if ok {
+				s.codecs[k] = codec
+				continue
+			}
+			codec, err = extentstore.NewCodec(s.l.Logger.Sublogger("extentstore"), spec, store)
+			if err != nil {
+				return kerrors.WithMsg(err, "Failed to create extentstore codec")
+			}
+			codecCache[spec] = codec
+			s.codecs[k] = codec
+		}
+	}
+	return nil
 }
 
 const (
@@ -152,7 +293,7 @@ func (s *Service) encodeFile(ctx context.Context, ns string, fileID kuid.UID, co
 	return hashBytesToStr(hasher.Sum(nil)), fileSizeAcc, extentCountAcc, nil
 }
 
-func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags IngestFlags) (bool, error) {
+func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags IngestFlags) (retSuccess bool, retErr error) {
 	rootDir, ok := s.rootDirs[ns]
 	if !ok {
 		return false, kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", ns))
@@ -221,8 +362,7 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 			s.l.Warn(ctx, "Size mismatch - updating")
 		} else {
 			fileValid, skipped, err := s.VerifyFile(ctx, ns, fpath, VerifyFlags{
-				RepairParity: true,
-				Repair:       false,
+				Repair: false,
 			})
 			if err != nil {
 				return false, err
@@ -247,7 +387,7 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 	}
 	defer func() {
 		if err := fileReader.Close(); err != nil {
-			s.l.Err(ctx, kerrors.WithMsg(err, "Failed closing file"))
+			retErr = errors.Join(retErr, kerrors.WithMsg(err, "Failed closing file"))
 		}
 	}()
 
@@ -329,7 +469,7 @@ func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.
 		}
 
 		extdatabuf := s.getWorkingBuf(int(extmeta.ChunkSize) * (int(extmeta.DataChunkCount) + int(extmeta.ParityChunkCount)))[:extmeta.LogicalSize]
-		extentValid, repairedExtent, err := codec.VerifyExtent(ctx, extmeta, flags.Repair, flags.RepairParity, extdatabuf)
+		extentValid, repairedExtent, err := codec.VerifyExtent(ctx, extmeta, flags.Repair, !flags.ReadOnly, extdatabuf)
 		if err != nil {
 			return "", fileSizeAcc, extentCountAcc, false, kerrors.WithMsg(err, "Failed to verify extent")
 		}
@@ -379,7 +519,7 @@ func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.
 	return hashBytesToStr(hasher.Sum(nil)), fileSizeAcc, extentCountAcc, invalidExtents == 0, nil
 }
 
-func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags VerifyFlags) (bool, bool, error) {
+func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags VerifyFlags) (retFileValid bool, retSkipped bool, retErr error) {
 	rootDir, ok := s.rootDirs[ns]
 	if !ok {
 		return false, false, kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", ns))
@@ -446,7 +586,7 @@ func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags Verify
 		}
 		defer func() {
 			if err := fileReader.Close(); err != nil {
-				s.l.Err(ctx, kerrors.WithMsg(err, "Failed closing file"))
+				retErr = errors.Join(retErr, kerrors.WithMsg(err, "Failed closing file"))
 			}
 		}()
 

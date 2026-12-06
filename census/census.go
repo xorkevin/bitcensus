@@ -49,10 +49,6 @@ func (e *ChecksumError) Error() string {
 	return "Checksum error"
 }
 
-func (e *ChecksumError) ErrorMsg() string {
-	return "Checksum error"
-}
-
 type (
 	Census struct {
 		log     *klog.LevelLogger
@@ -167,9 +163,7 @@ func (c *Census) SyncRepos(ctx context.Context, flags SyncFlags) error {
 	slices.Sort(names)
 
 	for _, k := range names {
-		repoctx := klog.CtxWithAttrs(ctx, klog.AString("repo", k))
-		c.log.Info(repoctx, "Syncing repo")
-		if err := c.SyncRepo(repoctx, k, flags); err != nil {
+		if err := c.SyncRepo(ctx, k, flags); err != nil {
 			return kerrors.WithMsg(err, fmt.Sprintf("Failed syncing repo %s", k))
 		}
 	}
@@ -196,6 +190,11 @@ func (c *Census) SyncRepo(ctx context.Context, name string, flags SyncFlags) (re
 	if !ok {
 		return kerrors.WithMsg(nil, fmt.Sprintf("Invalid repo %s", name))
 	}
+
+	ctx = klog.CtxWithAttrs(ctx, klog.AString("repo", name))
+	c.log.Info(ctx, "Syncing repo")
+
+	rootDir := kfs.DirFS(cfg.Path)
 
 	var par *parityOpts
 	if cfg.Parity.Dir != "" {
@@ -227,8 +226,6 @@ func (c *Census) SyncRepo(ctx context.Context, name string, flags SyncFlags) (re
 			}
 		}
 	}
-
-	rootDir := kfs.DirFS(cfg.Path)
 
 	for _, i := range cfg.Dirs {
 		p := path.Clean(i.Path)
