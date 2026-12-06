@@ -80,7 +80,7 @@ func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in
 		if !ok {
 			return kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", id.NS))
 		}
-		fileExtent, err := s.model.GetFileExtentByExtent(ctx, id.NS, id.ExtentID)
+		fileExtent, err := s.model.GetFileExtentOffset(ctx, id.NS, id.ExtentID)
 		if err != nil {
 			return kerrors.WithMsg(nil, "Failed getting file extent")
 		}
@@ -160,7 +160,7 @@ func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []b
 		if !ok {
 			return chunkstore.GetChunkMeta{}, kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", id.NS))
 		}
-		fileExtent, err := s.model.GetFileExtentByExtent(ctx, id.NS, id.ExtentID)
+		fileExtent, err := s.model.GetFileExtentOffset(ctx, id.NS, id.ExtentID)
 		if err != nil {
 			return chunkstore.GetChunkMeta{}, kerrors.WithMsg(nil, "Failed getting file extent")
 		}

@@ -13,18 +13,20 @@ import (
 type (
 	// Repo is a content tree repository
 	Repo interface {
-		ListFiles(ctx context.Context, ns string, limit int, afterName string) ([]File, error)
+		ListFileNames(ctx context.Context, ns string, limit int, afterName string) ([]string, error)
 		GetFile(ctx context.Context, ns, name string) (*File, error)
 		GetFileByID(ctx context.Context, ns string, id kuid.UID) (*File, error)
 		CreateNewFile(ctx context.Context, ns, name string, size int64, modtime int64) (*File, error)
 		UpdateFile(ctx context.Context, m *File) error
 		DeleteFile(ctx context.Context, ns, name string) error
 
+		ListExtents(ctx context.Context, ns string, limit int, afterID kuid.UID) ([]ExtentRef, error)
 		CreateNewExtent(ctx context.Context, ns string) (*Extent, error)
 		UpdateExtent(ctx context.Context, m *Extent) error
+		DeleteExtent(ctx context.Context, ns string, id kuid.UID) error
 
 		GetFileExtentByOffset(ctx context.Context, ns string, fileID kuid.UID, logicalOffset int64) (*FileExtent, error)
-		GetFileExtentByExtent(ctx context.Context, ns string, extentID kuid.UID) (*FileExtent, error)
+		GetFileExtentOffset(ctx context.Context, ns string, extentID kuid.UID) (*FileExtentOffset, error)
 		CreateFileExtent(ctx context.Context, ns string, fileID kuid.UID, logicalOffset int64, extentID kuid.UID) error
 		DeleteFileExtents(ctx context.Context, ns string, fileID kuid.UID) error
 
@@ -61,6 +63,11 @@ type (
 		LastVerifiedAt int64  `model:"last_verified_at"`
 	}
 
+	//forge:model:query file
+	fileNameProps struct {
+		Name string `model:"name,VARCHAR(4095) NOT NULL"`
+	}
+
 	// Extents is a sequence of chunks
 	//forge:model extent
 	//forge:model:query extent
@@ -81,6 +88,18 @@ type (
 		DataChunks   int16  `model:"data_chunks"`
 		ParityChunks int16  `model:"parity_chunks"`
 		Checksums    string `model:"checksums"`
+	}
+
+	//forge:model:query extent
+	extentChunkSizeProps struct {
+		ChunkSize int64 `model:"chunk_size"`
+	}
+
+	// ExtentRef is a reference to an extent
+	//forge:model:query extent
+	ExtentRef struct {
+		ID            kuid.UID `model:"id,VARCHAR(63)"`
+		HasFileExtent bool
 	}
 
 	//forge:model fileExtent
@@ -109,6 +128,14 @@ type (
 		ParityChunks int16
 		Checksums    string
 	}
+
+	// FileExtentOffset is a file extent offset
+	FileExtentOffset struct {
+		FileID    kuid.UID
+		Offset    int64
+		ChunkSize int64
+		Name      string
+	}
 )
 
 func New(database sqldb.Executor, fileTable, extentTable, fileExtentTable string) Repo {
@@ -126,19 +153,29 @@ func New(database sqldb.Executor, fileTable, extentTable, fileExtentTable string
 	}
 }
 
-func (r *repo) ListFiles(ctx context.Context, ns string, limit int, afterName string) ([]File, error) {
+func (r *repo) ListFileNames(ctx context.Context, ns string, limit int, afterName string) ([]string, error) {
+	var m []fileNameProps
 	if afterName == "" {
-		m, err := r.fileTable.GetFileAll(ctx, r.db, ns, limit, 0)
+		var err error
+		m, err = r.fileTable.GetfileNamePropsAll(ctx, r.db, ns, limit, 0)
 		if err != nil {
 			return nil, kerrors.WithMsg(err, "Failed getting files")
 		}
-		return m, nil
+	} else {
+		var err error
+		m, err = r.fileTable.GetfileNamePropsGtName(ctx, r.db, ns, afterName, limit, 0)
+		if err != nil {
+			return nil, kerrors.WithMsg(err, "Failed getting files")
+		}
 	}
-	m, err := r.fileTable.GetFileGtName(ctx, r.db, ns, afterName, limit, 0)
-	if err != nil {
-		return nil, kerrors.WithMsg(err, "Failed getting files")
+	if len(m) == 0 {
+		return nil, nil
 	}
-	return m, nil
+	names := make([]string, 0, len(m))
+	for _, i := range m {
+		names = append(names, i.Name)
+	}
+	return names, nil
 }
 
 func (r *repo) GetFile(ctx context.Context, ns, name string) (*File, error) {
@@ -205,6 +242,40 @@ func (r *repo) DeleteFile(ctx context.Context, ns, name string) error {
 	return nil
 }
 
+func (r *repo) ListExtents(ctx context.Context, ns string, limit int, afterID kuid.UID) ([]ExtentRef, error) {
+	var m []ExtentRef
+	if afterID == (kuid.UID{}) {
+		var err error
+		m, err = r.extentTable.GetExtentRefAll(ctx, r.db, ns, limit, 0)
+		if err != nil {
+			return nil, kerrors.WithMsg(err, "Failed getting extents")
+		}
+	} else {
+		var err error
+		m, err = r.extentTable.GetExtentRefGtID(ctx, r.db, ns, afterID, limit, 0)
+		if err != nil {
+			return nil, kerrors.WithMsg(err, "Failed getting extents")
+		}
+	}
+	if len(m) == 0 {
+		return m, nil
+	}
+	ids := make([]kuid.UID, 0, len(m))
+	fexts, err := r.fileExtentTable.GetfileExtentExtentIDPropsInIDs(ctx, r.db, ns, ids, len(m), 0)
+	if err != nil {
+		return nil, kerrors.WithMsg(err, "Failed getting file extents")
+	}
+	fextSet := make(map[kuid.UID]struct{}, len(fexts))
+	for _, i := range fexts {
+		fextSet[i.ExtentID] = struct{}{}
+	}
+	for n, i := range m {
+		_, ok := fextSet[i.ID]
+		m[n].HasFileExtent = ok
+	}
+	return m, nil
+}
+
 func (r *repo) CreateNewExtent(ctx context.Context, ns string) (*Extent, error) {
 	id, err := kuid.New()
 	if err != nil {
@@ -238,6 +309,21 @@ func (r *repo) UpdateExtent(ctx context.Context, m *Extent) error {
 	return nil
 }
 
+func (r *repo) DeleteExtent(ctx context.Context, ns string, id kuid.UID) error {
+	if err := r.extentTable.DelByID(ctx, r.db, ns, id); err != nil {
+		return kerrors.WithMsg(err, "Failed deleting extent")
+	}
+	return nil
+}
+
+func (r *repo) FileExtentExists(ctx context.Context, ns string, extentID kuid.UID) (bool, error) {
+	var exists bool
+	if err := r.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+r.fileExtentTable.TableName+" WHERE ns = ?1 AND extent_id = ?2);", ns, extentID).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
 func (r *repo) GetFileExtentByOffset(ctx context.Context, ns string, fileID kuid.UID, logicalOffset int64) (*FileExtent, error) {
 	m, err := r.fileExtentTable.GetfileExtentExtentIDPropsByOffset(ctx, r.db, ns, fileID, logicalOffset)
 	if err != nil {
@@ -260,25 +346,24 @@ func (r *repo) GetFileExtentByOffset(ctx context.Context, ns string, fileID kuid
 	}, nil
 }
 
-func (r *repo) GetFileExtentByExtent(ctx context.Context, ns string, extentID kuid.UID) (*FileExtent, error) {
+func (r *repo) GetFileExtentOffset(ctx context.Context, ns string, extentID kuid.UID) (*FileExtentOffset, error) {
 	fileExtent, err := r.fileExtentTable.GetfileExtentByExtent(ctx, r.db, ns, extentID)
 	if err != nil {
 		return nil, kerrors.WithMsg(err, "Failed getting file extent")
 	}
-	extent, err := r.extentTable.GetExtentByID(ctx, r.db, ns, extentID)
+	ext, err := r.extentTable.GetextentChunkSizePropsByID(ctx, r.db, ns, extentID)
 	if err != nil {
 		return nil, kerrors.WithMsg(err, "Failed getting extent")
 	}
-	return &FileExtent{
-		NS:           ns,
-		ExtentID:     extentID,
-		FileID:       fileExtent.FileID,
-		Offset:       fileExtent.Offset,
-		Size:         extent.Size,
-		ChunkSize:    extent.ChunkSize,
-		DataChunks:   extent.DataChunks,
-		ParityChunks: extent.ParityChunks,
-		Checksums:    extent.Checksums,
+	file, err := r.fileTable.GetfileNamePropsByID(ctx, r.db, ns, fileExtent.FileID)
+	if err != nil {
+		return nil, kerrors.WithMsg(err, "Failed getting file")
+	}
+	return &FileExtentOffset{
+		FileID:    fileExtent.FileID,
+		Offset:    fileExtent.Offset,
+		ChunkSize: ext.ChunkSize,
+		Name:      file.Name,
 	}, nil
 }
 

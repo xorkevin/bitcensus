@@ -20,6 +20,7 @@ import (
 	"golang.org/x/crypto/blake2b"
 	"xorkevin.dev/bitcensus/census/localfilemodel"
 	"xorkevin.dev/bitcensus/census/localstore"
+	"xorkevin.dev/bitcensus/chunkstore"
 	"xorkevin.dev/bitcensus/dbsql"
 	"xorkevin.dev/bitcensus/extentstore"
 	"xorkevin.dev/bitcensus/util/bytefmt"
@@ -37,6 +38,7 @@ type (
 		model      localfilemodel.Repo
 		dbCloser   io.Closer
 		rootDirs   map[string]fs.FS
+		store      chunkstore.Store
 		codecs     map[string]*extentstore.Codec
 		workingBuf []byte
 	}
@@ -216,7 +218,7 @@ func (s *Service) initRepos() error {
 			parityDirs[k] = kfs.DirFS(cfg.Parity.Dir)
 		}
 	}
-	store := localstore.NewInPlaceFSStore(parityDirs, s.rootDirs, s.model)
+	s.store = localstore.NewInPlaceFSStore(parityDirs, s.rootDirs, s.model)
 	s.codecs = make(map[string]*extentstore.Codec)
 	codecCache := map[extentstore.CodecSpec]*extentstore.Codec{}
 	for _, k := range s.repoNames {
@@ -231,7 +233,7 @@ func (s *Service) initRepos() error {
 				s.codecs[k] = codec
 				continue
 			}
-			codec, err = extentstore.NewCodec(s.l.Logger.Sublogger("extentstore"), spec, store)
+			codec, err = extentstore.NewCodec(s.l.Logger.Sublogger("extentstore"), spec, s.store)
 			if err != nil {
 				return kerrors.WithMsg(err, "Failed to create extentstore codec")
 			}

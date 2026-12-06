@@ -8,6 +8,7 @@ import (
 	"path"
 	"regexp"
 
+	"xorkevin.dev/bitcensus/util/kuid"
 	"xorkevin.dev/kerrors"
 	"xorkevin.dev/klog"
 )
@@ -135,42 +136,42 @@ func (s *Service) pruneRepo(ctx context.Context, repoName string, flags IngestFl
 	)
 	s.l.Info(ctx, "Pruning repo")
 
-	prunedCount := 0
-	const batchSize = 32
+	prunedFileCount := 0
+	const batchSize = 256
 	cursor := ""
 	for {
-		m, err := s.model.ListFiles(ctx, repoName, batchSize, cursor)
+		names, err := s.model.ListFileNames(ctx, repoName, batchSize, cursor)
 		if err != nil {
-			return prunedCount, kerrors.WithMsg(err, "Failed to list db files")
+			return prunedFileCount, kerrors.WithMsg(err, "Failed to list files entries")
 		}
-		if len(m) == 0 {
+		if len(names) == 0 {
 			break
 		}
-		for _, i := range m {
-			if _, err := fs.Stat(rootDir, i.Name); err != nil {
+		for _, i := range names {
+			if _, err := fs.Stat(rootDir, i); err != nil {
 				if !errors.Is(err, fs.ErrNotExist) {
-					return prunedCount, kerrors.WithMsg(err, "Failed to stat file")
+					return prunedFileCount, kerrors.WithMsg(err, "Failed to stat file")
 				}
-				s.l.Info(ctx, "Deleting file entry", klog.AString("fpath", i.Name))
+				s.l.Info(ctx, "Deleting file entry", klog.AString("fpath", i))
 				if !flags.DryRun {
-					if err := s.model.DeleteFile(ctx, repoName, i.Name); err != nil {
-						return prunedCount, kerrors.WithMsg(err, fmt.Sprintf("Failed deleting file entry %s", i.Name))
+					if err := s.model.DeleteFile(ctx, repoName, i); err != nil {
+						return prunedFileCount, kerrors.WithMsg(err, fmt.Sprintf("Failed deleting file entry %s", i))
 					}
-					s.l.Info(ctx, "Deleted file entry", klog.AString("fpath", i.Name))
+					s.l.Info(ctx, "Deleted file entry", klog.AString("fpath", i))
 				}
-				prunedCount++
+				prunedFileCount++
 			}
 		}
-		if len(m) < batchSize {
+		if len(names) < batchSize {
 			break
 		}
-		cursor = m[len(m)-1].Name
+		cursor = names[len(names)-1]
 	}
 
 	s.l.Info(ctx, "Pruned repo",
-		klog.AInt("pruned_count", prunedCount),
+		klog.AInt("pruned_file_count", prunedFileCount),
 	)
-	return prunedCount, nil
+	return prunedFileCount, nil
 }
 
 func (s *Service) SyncRepo(ctx context.Context, repoName string, flags IngestFlags) (int, int, int, error) {
@@ -181,15 +182,15 @@ func (s *Service) SyncRepo(ctx context.Context, repoName string, flags IngestFla
 	if repoInvalidFileCount != 0 {
 		return repoFileCount, repoInvalidFileCount, 0, err
 	}
-	repoPrunedCount := 0
+	repoPrunedFileCount := 0
 	if flags.Prune {
 		var err error
-		repoPrunedCount, err = s.pruneRepo(ctx, repoName, flags)
+		repoPrunedFileCount, err = s.pruneRepo(ctx, repoName, flags)
 		if err != nil {
 			return repoFileCount, repoInvalidFileCount, 0, err
 		}
 	}
-	return repoFileCount, repoInvalidFileCount, repoPrunedCount, nil
+	return repoFileCount, repoInvalidFileCount, repoPrunedFileCount, nil
 }
 
 func (s *Service) SyncRepos(ctx context.Context, flags IngestFlags) (bool, error) {
@@ -198,7 +199,7 @@ func (s *Service) SyncRepos(ctx context.Context, flags IngestFlags) (bool, error
 
 	allFileCount := 0
 	allInvalidFileCount := 0
-	allPrunedCount := 0
+	allPrunedFileCount := 0
 	repoCount := 0
 	invalidRepoCount := 0
 	for _, k := range s.repoNames {
@@ -208,7 +209,7 @@ func (s *Service) SyncRepos(ctx context.Context, flags IngestFlags) (bool, error
 		}
 		allFileCount += repoFileCount
 		allInvalidFileCount += repoInvalidFileCount
-		allPrunedCount += repoPrunedCount
+		allPrunedFileCount += repoPrunedCount
 		repoCount++
 		if repoInvalidFileCount != 0 {
 			invalidRepoCount++
@@ -218,7 +219,7 @@ func (s *Service) SyncRepos(ctx context.Context, flags IngestFlags) (bool, error
 		s.l.Warn(ctx, "Synced all repos",
 			klog.AInt("file_count", allFileCount),
 			klog.AInt("invalid_file_count", allInvalidFileCount),
-			klog.AInt("pruned_count", allPrunedCount),
+			klog.AInt("pruned_file_count", allPrunedFileCount),
 			klog.AInt("repo_count", repoCount),
 			klog.AInt("invalid_repo_count", invalidRepoCount),
 		)
@@ -237,16 +238,76 @@ func (s *Service) SyncRepos(ctx context.Context, flags IngestFlags) (bool, error
 			if err != nil {
 				return false, kerrors.WithMsg(err, fmt.Sprintf("Failed syncing repo: %s", k))
 			}
-			allPrunedCount += repoPrunedCount
+			allPrunedFileCount += repoPrunedCount
 		}
 	}
 
 	s.l.Info(ctx, "Synced all repos",
 		klog.AInt("file_count", allFileCount),
 		klog.AInt("invalid_file_count", allInvalidFileCount),
-		klog.AInt("pruned_count", allPrunedCount),
+		klog.AInt("pruned_file_count", allPrunedFileCount),
 		klog.AInt("repo_count", repoCount),
 		klog.AInt("invalid_repo_count", invalidRepoCount),
 	)
 	return true, nil
+}
+
+func (s *Service) pruneRepoExtents(ctx context.Context, repoName string) (int, int, error) {
+	extentCount := 0
+	prunedExtentCount := 0
+	const batchSize = 256
+	cursor := kuid.UID{}
+	for {
+		m, err := s.model.ListExtents(ctx, repoName, batchSize, cursor)
+		if err != nil {
+			return extentCount, prunedExtentCount, kerrors.WithMsg(err, "Failed to list extents")
+		}
+		if len(m) == 0 {
+			break
+		}
+		for _, i := range m {
+			extentCount++
+			if i.HasFileExtent {
+				continue
+			}
+			// must delete extent data first for idempotency
+			if err := s.store.DeleteExtent(ctx, repoName, i.ID); err != nil {
+				return extentCount, prunedExtentCount, kerrors.WithMsg(err, "Failed deleting extent data")
+			}
+			if err := s.model.DeleteExtent(ctx, repoName, i.ID); err != nil {
+				return extentCount, prunedExtentCount, kerrors.WithMsg(err, "Failed deleting extent")
+			}
+			prunedExtentCount++
+		}
+		if len(m) < batchSize {
+			break
+		}
+		cursor = m[len(m)-1].ID
+	}
+	s.l.Info(ctx, "Pruned repo extents",
+		klog.AInt("extent_count", extentCount),
+		klog.AInt("pruned_extent_count", prunedExtentCount),
+	)
+	return extentCount, prunedExtentCount, nil
+}
+
+func (s *Service) PruneExtents(ctx context.Context) error {
+	allExtentCount := 0
+	allPrunedExtentCount := 0
+	repoCount := 0
+	for _, k := range s.repoNames {
+		repoExtentCount, repoPrunedExtentCount, err := s.pruneRepoExtents(ctx, k)
+		if err != nil {
+			return kerrors.WithMsg(err, fmt.Sprintf("Failed pruning repo extents: %s", k))
+		}
+		allExtentCount += repoExtentCount
+		allPrunedExtentCount += repoPrunedExtentCount
+		repoCount++
+	}
+	s.l.Info(ctx, "Pruned all repo extents",
+		klog.AInt("extent_count", allExtentCount),
+		klog.AInt("pruned_extent_count", allPrunedExtentCount),
+		klog.AInt("repo_count", repoCount),
+	)
+	return nil
 }

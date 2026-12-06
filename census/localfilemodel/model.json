@@ -57,6 +57,34 @@
                 "col": "name"
               }
             ]
+          }
+        ],
+        "fileProps": [
+          {
+            "kind": "updeq",
+            "name": "ByName",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "name"
+              }
+            ]
+          }
+        ],
+        "fileNameProps": [
+          {
+            "kind": "getoneeq",
+            "name": "ByID",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "id"
+              }
+            ]
           },
           {
             "kind": "getgroupeq",
@@ -85,20 +113,6 @@
               }
             ],
             "order": [
-              {
-                "col": "name"
-              }
-            ]
-          }
-        ],
-        "fileProps": [
-          {
-            "kind": "updeq",
-            "name": "ByName",
-            "conditions": [
-              {
-                "col": "ns"
-              },
               {
                 "col": "name"
               }
@@ -144,7 +158,37 @@
                 "col": "id"
               }
             ]
-          },
+          }
+        ],
+        "extentProps": [
+          {
+            "kind": "updeq",
+            "name": "ByID",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "id"
+              }
+            ]
+          }
+        ],
+        "extentChunkSizeProps": [
+          {
+            "kind": "getoneeq",
+            "name": "ByID",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "id"
+              }
+            ]
+          }
+        ],
+        "ExtentRef": [
           {
             "kind": "getgroupeq",
             "name": "All",
@@ -172,20 +216,6 @@
               }
             ],
             "order": [
-              {
-                "col": "id"
-              }
-            ]
-          }
-        ],
-        "extentProps": [
-          {
-            "kind": "updeq",
-            "name": "ByID",
-            "conditions": [
-              {
-                "col": "ns"
-              },
               {
                 "col": "id"
               }
@@ -262,6 +292,24 @@
               },
               {
                 "col": "offset"
+              }
+            ]
+          },
+          {
+            "kind": "getgroupeq",
+            "name": "InIDs",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "extent_id",
+                "cond": "in"
+              }
+            ],
+            "order": [
+              {
+                "col": "extent_id"
               }
             ]
           }
