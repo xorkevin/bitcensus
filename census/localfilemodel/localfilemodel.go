@@ -13,10 +13,11 @@ import (
 type (
 	// Repo is a content tree repository
 	Repo interface {
+		ListFiles(ctx context.Context, ns string, limit int, afterName string) ([]File, error)
 		ListFileNames(ctx context.Context, ns string, limit int, afterName string) ([]string, error)
 		GetFile(ctx context.Context, ns, name string) (*File, error)
 		GetFileByID(ctx context.Context, ns string, id kuid.UID) (*File, error)
-		CreateNewFile(ctx context.Context, ns, name string, size int64, modtime int64) (*File, error)
+		CreateNewFile(ctx context.Context, ns, name string, size int64, modtime int64, hash string) (*File, error)
 		UpdateFile(ctx context.Context, m *File) error
 		DeleteFile(ctx context.Context, ns, name string) error
 
@@ -153,6 +154,21 @@ func New(database sqldb.Executor, fileTable, extentTable, fileExtentTable string
 	}
 }
 
+func (r *repo) ListFiles(ctx context.Context, ns string, limit int, afterName string) ([]File, error) {
+	if afterName == "" {
+		m, err := r.fileTable.GetFileAll(ctx, r.db, ns, limit, 0)
+		if err != nil {
+			return nil, kerrors.WithMsg(err, "Failed getting files")
+		}
+		return m, nil
+	}
+	m, err := r.fileTable.GetFileGtName(ctx, r.db, ns, afterName, limit, 0)
+	if err != nil {
+		return nil, kerrors.WithMsg(err, "Failed getting files")
+	}
+	return m, nil
+}
+
 func (r *repo) ListFileNames(ctx context.Context, ns string, limit int, afterName string) ([]string, error) {
 	var m []fileNameProps
 	if afterName == "" {
@@ -194,7 +210,7 @@ func (r *repo) GetFileByID(ctx context.Context, ns string, id kuid.UID) (*File, 
 	return m, nil
 }
 
-func (r *repo) CreateNewFile(ctx context.Context, ns, name string, size int64, modtime int64) (*File, error) {
+func (r *repo) CreateNewFile(ctx context.Context, ns, name string, size int64, modtime int64, hash string) (*File, error) {
 	id, err := kuid.New()
 	if err != nil {
 		return nil, kerrors.WithMsg(err, "Failed generating uid")
@@ -205,7 +221,7 @@ func (r *repo) CreateNewFile(ctx context.Context, ns, name string, size int64, m
 		Name:           name,
 		Size:           size,
 		ModTime:        modtime,
-		Hash:           "",
+		Hash:           hash,
 		ExtentCount:    -1,
 		LastVerifiedAt: 0,
 	}

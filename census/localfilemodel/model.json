@@ -47,6 +47,38 @@
             ]
           },
           {
+            "kind": "getgroupeq",
+            "name": "All",
+            "conditions": [
+              {
+                "col": "ns"
+              }
+            ],
+            "order": [
+              {
+                "col": "name"
+              }
+            ]
+          },
+          {
+            "kind": "getgroupeq",
+            "name": "GtName",
+            "conditions": [
+              {
+                "col": "ns"
+              },
+              {
+                "col": "name",
+                "cond": "gt"
+              }
+            ],
+            "order": [
+              {
+                "col": "name"
+              }
+            ]
+          },
+          {
             "kind": "deleq",
             "name": "ByName",
             "conditions": [

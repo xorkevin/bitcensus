@@ -395,7 +395,7 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 	}
 
 	if file == nil {
-		file, err = s.model.CreateNewFile(ctx, ns, fpath, info.Size(), info.ModTime().UnixNano())
+		file, err = s.model.CreateNewFile(ctx, ns, fpath, info.Size(), info.ModTime().UnixNano(), "")
 		if err != nil {
 			return false, kerrors.WithMsg(err, "Failed creating new file model")
 		}

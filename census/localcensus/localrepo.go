@@ -2,12 +2,16 @@ package localcensus
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path"
 	"regexp"
 
+	"xorkevin.dev/bitcensus/dbsql"
 	"xorkevin.dev/bitcensus/util/kuid"
 	"xorkevin.dev/kerrors"
 	"xorkevin.dev/klog"
@@ -142,7 +146,7 @@ func (s *Service) pruneRepo(ctx context.Context, repoName string, flags IngestFl
 	for {
 		names, err := s.model.ListFileNames(ctx, repoName, batchSize, cursor)
 		if err != nil {
-			return prunedFileCount, kerrors.WithMsg(err, "Failed to list files entries")
+			return prunedFileCount, kerrors.WithMsg(err, "Failed to list file entries")
 		}
 		if len(names) == 0 {
 			break
@@ -253,6 +257,17 @@ func (s *Service) SyncRepos(ctx context.Context, flags IngestFlags) (bool, error
 }
 
 func (s *Service) pruneRepoExtents(ctx context.Context, repoName string) (int, int, error) {
+	_, ok := s.cfg.Repos[repoName]
+	if !ok {
+		return 0, 0, kerrors.WithMsg(nil, fmt.Sprintf("Invalid repo: %s", repoName))
+	}
+
+	ctx = klog.CtxWithAttrs(ctx,
+		klog.AString("repo", repoName),
+	)
+
+	s.l.Info(ctx, "Pruning repo extents")
+
 	extentCount := 0
 	prunedExtentCount := 0
 	const batchSize = 256
@@ -309,5 +324,140 @@ func (s *Service) PruneExtents(ctx context.Context) error {
 		klog.AInt("pruned_extent_count", allPrunedExtentCount),
 		klog.AInt("repo_count", repoCount),
 	)
+	return nil
+}
+
+type (
+	// FileEntry is for exporting and importing to and from json
+	FileEntry struct {
+		Name     string `json:"name"`
+		Size     int64  `json:"size"`
+		ModTime  int64  `json:"mod_time"`
+		Checksum string `json:"checksum"`
+	}
+)
+
+func (s *Service) ExportRepo(ctx context.Context, repoName string, w io.Writer) error {
+	_, ok := s.cfg.Repos[repoName]
+	if !ok {
+		return kerrors.WithMsg(nil, fmt.Sprintf("Invalid repo: %s", repoName))
+	}
+
+	ctx = klog.CtxWithAttrs(ctx,
+		klog.AString("repo", repoName),
+	)
+
+	s.l.Info(ctx, "Exporting repo")
+
+	fileCount := 0
+
+	j := jsontext.NewEncoder(w)
+
+	cursor := ""
+	const batchSize = 256
+	for {
+		m, err := s.model.ListFiles(ctx, repoName, batchSize, cursor)
+		if err != nil {
+			return kerrors.WithMsg(err, "Failed to list file entries")
+		}
+		if len(m) == 0 {
+			break
+		}
+		for _, i := range m {
+			if err := json.MarshalEncode(j, FileEntry{
+				Name:     i.Name,
+				Size:     i.Size,
+				ModTime:  i.ModTime,
+				Checksum: i.Hash,
+			}); err != nil {
+				return kerrors.WithMsg(err, "Failed encoding file entry")
+			}
+			fileCount++
+		}
+		if len(m) < batchSize {
+			break
+		}
+		cursor = m[len(m)-1].Name
+	}
+
+	s.l.Info(ctx, "Exported repo",
+		klog.AInt("file_count", fileCount),
+	)
+
+	return nil
+}
+
+func (s *Service) ImportRepo(ctx context.Context, r io.Reader, repoName string, override bool) error {
+	_, ok := s.cfg.Repos[repoName]
+	if !ok {
+		return kerrors.WithMsg(nil, fmt.Sprintf("Invalid repo: %s", repoName))
+	}
+
+	ctx = klog.CtxWithAttrs(ctx,
+		klog.AString("repo", repoName),
+	)
+
+	s.l.Info(ctx, "Importing into repo")
+
+	fileCount := 0
+	importedFileCount := 0
+	overridenFileCount := 0
+
+	j := jsontext.NewDecoder(r)
+
+	for {
+		var entry FileEntry
+		if err := json.UnmarshalDecode(j, &entry); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return kerrors.WithMsg(err, "Malformed file entry")
+		}
+		if entry.Name == "" {
+			return kerrors.WithMsg(nil, "File entry missing name")
+		}
+		fileCount++
+		if m, err := s.model.GetFile(ctx, repoName, entry.Name); err != nil {
+			if !errors.Is(err, dbsql.ErrNotFound) {
+				return kerrors.WithMsg(err, "Failed getting file entry")
+			}
+			if _, err = s.model.CreateNewFile(ctx, repoName, entry.Name, entry.Size, entry.ModTime, entry.Checksum); err != nil {
+				return kerrors.WithMsg(err, "Failed creating new file entry")
+			}
+			importedFileCount++
+			s.l.Info(ctx, "Imported file",
+				klog.AString("fpath", entry.Name),
+			)
+		} else if entry.Checksum != m.Hash {
+			if !override {
+				s.l.Warn(ctx, "Checksum mismatch - skipping update")
+				continue
+			}
+			m.Size = entry.Size
+			m.ModTime = entry.ModTime
+			m.Hash = entry.Checksum
+			// discard parity if checksum differs
+			m.ExtentCount = -1
+			m.LastVerifiedAt = 0
+			if err := s.model.DeleteFileExtents(ctx, repoName, m.ID); err != nil {
+				return kerrors.WithMsg(err, "Failed deleting file extent models")
+			}
+			if err := s.model.UpdateFile(ctx, m); err != nil {
+				return kerrors.WithMsg(err, "Failed updating file entry")
+			}
+			overridenFileCount++
+			s.l.Info(ctx, "Imported file",
+				klog.AString("fpath", entry.Name),
+				klog.ABool("override", true),
+			)
+		}
+	}
+
+	s.l.Info(ctx, "Imported into repo",
+		klog.AInt("fileCount", fileCount),
+		klog.AInt("imported_file_count", importedFileCount),
+		klog.AInt("overriden_file_count", overridenFileCount),
+	)
+
 	return nil
 }

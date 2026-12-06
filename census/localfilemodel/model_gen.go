@@ -69,6 +69,54 @@ func (t *fileModelTable) GetFileByName(ctx context.Context, d sqldb.Executor, ns
 	return m, nil
 }
 
+func (t *fileModelTable) GetFileAll(ctx context.Context, d sqldb.Executor, ns string, limit, offset int) (_ []File, retErr error) {
+	res := make([]File, 0, limit)
+	rows, err := d.QueryContext(ctx, "SELECT ns, id, name, size, mod_time, hash, extent_count, last_verified_at FROM "+t.TableName+" WHERE ns = ?3 ORDER BY name LIMIT ?1 OFFSET ?2;", limit, offset, ns)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err := rows.Close(); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("Failed to close db rows: %w", err))
+		}
+	}()
+	for rows.Next() {
+		var m File
+		if err := rows.Scan(&m.NS, &m.ID, &m.Name, &m.Size, &m.ModTime, &m.Hash, &m.ExtentCount, &m.LastVerifiedAt); err != nil {
+			return nil, err
+		}
+		res = append(res, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (t *fileModelTable) GetFileGtName(ctx context.Context, d sqldb.Executor, ns string, name string, limit, offset int) (_ []File, retErr error) {
+	res := make([]File, 0, limit)
+	rows, err := d.QueryContext(ctx, "SELECT ns, id, name, size, mod_time, hash, extent_count, last_verified_at FROM "+t.TableName+" WHERE ns = ?3 AND name > ?4 ORDER BY name LIMIT ?1 OFFSET ?2;", limit, offset, ns, name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err := rows.Close(); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("Failed to close db rows: %w", err))
+		}
+	}()
+	for rows.Next() {
+		var m File
+		if err := rows.Scan(&m.NS, &m.ID, &m.Name, &m.Size, &m.ModTime, &m.Hash, &m.ExtentCount, &m.LastVerifiedAt); err != nil {
+			return nil, err
+		}
+		res = append(res, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
 func (t *fileModelTable) DelByName(ctx context.Context, d sqldb.Executor, ns string, name string) error {
 	_, err := d.ExecContext(ctx, "DELETE FROM "+t.TableName+" WHERE ns = ?1 AND name = ?2;", ns, name)
 	return err
