@@ -192,6 +192,13 @@ func (r *repo) UpdateFile(ctx context.Context, m *File) error {
 }
 
 func (r *repo) DeleteFile(ctx context.Context, ns, name string) error {
+	m, err := r.GetFile(ctx, ns, name)
+	if err != nil {
+		return err
+	}
+	if err := r.DeleteFileExtents(ctx, ns, m.ID); err != nil {
+		return err
+	}
 	if err := r.fileTable.DelByName(ctx, r.db, ns, name); err != nil {
 		return kerrors.WithMsg(err, "Failed deleting file")
 	}

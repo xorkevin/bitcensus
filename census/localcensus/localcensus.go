@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -57,6 +58,11 @@ type (
 		Match string `mapstructure:"match"`
 	}
 
+	repoDirConfig struct {
+		basePath string
+		match    *regexp.Regexp
+	}
+
 	ParityConfig struct {
 		Dir          string `mapstructure:"dir"`
 		ChunkSize    string `mapstructure:"chunksize"`
@@ -78,7 +84,7 @@ type (
 	}
 )
 
-func NewService(log klog.Logger, cfg Config) (*Service, error) {
+func NewService(ctx context.Context, log klog.Logger, cfg Config) (retService *Service, retErr error) {
 	s := &Service{
 		l:          klog.NewLevelLogger(log),
 		cfg:        cfg,
@@ -89,7 +95,14 @@ func NewService(log klog.Logger, cfg Config) (*Service, error) {
 		s.repoNames = append(s.repoNames, k)
 	}
 	slices.Sort(s.repoNames)
-	if err := s.initLocalFileModel(); err != nil {
+	defer func() {
+		if retErr != nil {
+			if err := s.Close(); err != nil {
+				retErr = errors.Join(retErr, err)
+			}
+		}
+	}()
+	if err := s.initLocalFileModel(ctx); err != nil {
 		return nil, err
 	}
 	if err := s.initRepos(); err != nil {
@@ -107,7 +120,7 @@ func (s *Service) Close() (retErr error) {
 	return
 }
 
-func (s *Service) initLocalFileModel() error {
+func (s *Service) initLocalFileModel(ctx context.Context) error {
 	// url must be in the form of
 	// file:rel/path/to/file.db?optquery=value&otheroptquery=value
 	dbDir := path.Join(s.cfg.DataDir, "db")
@@ -126,10 +139,13 @@ func (s *Service) initLocalFileModel() error {
 	}
 	s.model = localfilemodel.New(d, "files", "exts", "fexts")
 	s.dbCloser = d
-	s.l.Info(context.Background(), "Using local file model",
+	s.l.Info(ctx, "Using local file model",
 		klog.AString("db.engine", "sqlite"),
 		klog.AString("db.file", u),
 	)
+	if err := s.model.Setup(ctx); err != nil {
+		return kerrors.WithMsg(err, "Failed setting up local file model")
+	}
 	return nil
 }
 
@@ -158,6 +174,36 @@ func (c ParityConfig) getParityOpts() (extentstore.CodecSpec, error) {
 		DataChunkCount:   uint8(c.DataShards),
 		ParityChunkCount: uint8(c.ParityShards),
 	}, nil
+}
+
+func (c RepoDirConfig) getDirConfig() (repoDirConfig, error) {
+	p := path.Clean(c.Path)
+	if c.Exact {
+		return repoDirConfig{
+			basePath: p,
+			match:    nil,
+		}, nil
+	}
+	r, err := regexp.Compile(c.Match)
+	if err != nil {
+		return repoDirConfig{}, kerrors.WithMsg(err, fmt.Sprintf("Invalid match regex for dir: %s", p))
+	}
+	return repoDirConfig{
+		basePath: path.Clean(c.Path),
+		match:    r,
+	}, nil
+}
+
+func (c RepoConfig) getDirConfigs() ([]repoDirConfig, error) {
+	dirCfgs := make([]repoDirConfig, 0, len(c.Dirs))
+	for _, i := range c.Dirs {
+		dc, err := i.getDirConfig()
+		if err != nil {
+			return nil, err
+		}
+		dirCfgs = append(dirCfgs, dc)
+	}
+	return dirCfgs, nil
 }
 
 func (s *Service) initRepos() error {
@@ -293,7 +339,7 @@ func (s *Service) encodeFile(ctx context.Context, ns string, fileID kuid.UID, co
 	return hashBytesToStr(hasher.Sum(nil)), fileSizeAcc, extentCountAcc, nil
 }
 
-func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags IngestFlags) (retSuccess bool, retErr error) {
+func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags IngestFlags) (retFileValid bool, retErr error) {
 	rootDir, ok := s.rootDirs[ns]
 	if !ok {
 		return false, kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", ns))
