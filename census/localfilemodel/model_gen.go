@@ -185,7 +185,7 @@ type (
 )
 
 func (t *extentModelTable) Setup(ctx context.Context, d sqldb.Executor) error {
-	_, err := d.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+t.TableName+" (ns VARCHAR(63), id VARCHAR(63), size BIGINT NOT NULL, chunk_size BIGINT NOT NULL, data_chunks SMALLINT NOT NULL, parity_chunks SMALLINT NOT NULL, checksums VARCHAR NOT NULL, PRIMARY KEY (ns, id));")
+	_, err := d.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+t.TableName+" (ns VARCHAR(63), id VARCHAR(63), chunk_size BIGINT NOT NULL, data_chunks SMALLINT NOT NULL, parity_chunks SMALLINT NOT NULL, size BIGINT NOT NULL, checksums VARCHAR NOT NULL, PRIMARY KEY (ns, id));")
 	if err != nil {
 		return err
 	}
@@ -193,7 +193,7 @@ func (t *extentModelTable) Setup(ctx context.Context, d sqldb.Executor) error {
 }
 
 func (t *extentModelTable) Insert(ctx context.Context, d sqldb.Executor, m *Extent) error {
-	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, id, size, chunk_size, data_chunks, parity_chunks, checksums) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);", m.NS, m.ID, m.Size, m.ChunkSize, m.DataChunks, m.ParityChunks, m.Checksums)
+	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, id, chunk_size, data_chunks, parity_chunks, size, checksums) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);", m.NS, m.ID, m.ChunkSize, m.DataChunks, m.ParityChunks, m.Size, m.Checksums)
 	if err != nil {
 		return err
 	}
@@ -210,9 +210,9 @@ func (t *extentModelTable) InsertBulk(ctx context.Context, d sqldb.Executor, mod
 	for c, m := range models {
 		n := c * 7
 		placeholders = append(placeholders, fmt.Sprintf("(?%d, ?%d, ?%d, ?%d, ?%d, ?%d, ?%d)", n+1, n+2, n+3, n+4, n+5, n+6, n+7))
-		args = append(args, m.NS, m.ID, m.Size, m.ChunkSize, m.DataChunks, m.ParityChunks, m.Checksums)
+		args = append(args, m.NS, m.ID, m.ChunkSize, m.DataChunks, m.ParityChunks, m.Size, m.Checksums)
 	}
-	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, id, size, chunk_size, data_chunks, parity_chunks, checksums) VALUES "+strings.Join(placeholders, ", ")+conflictSQL+";", args...)
+	_, err := d.ExecContext(ctx, "INSERT INTO "+t.TableName+" (ns, id, chunk_size, data_chunks, parity_chunks, size, checksums) VALUES "+strings.Join(placeholders, ", ")+conflictSQL+";", args...)
 	if err != nil {
 		return err
 	}
@@ -221,7 +221,7 @@ func (t *extentModelTable) InsertBulk(ctx context.Context, d sqldb.Executor, mod
 
 func (t *extentModelTable) GetExtentByID(ctx context.Context, d sqldb.Executor, ns string, id kuid.UID) (*Extent, error) {
 	m := &Extent{}
-	if err := d.QueryRowContext(ctx, "SELECT ns, id, size, chunk_size, data_chunks, parity_chunks, checksums FROM "+t.TableName+" WHERE ns = ?1 AND id = ?2;", ns, id).Scan(&m.NS, &m.ID, &m.Size, &m.ChunkSize, &m.DataChunks, &m.ParityChunks, &m.Checksums); err != nil {
+	if err := d.QueryRowContext(ctx, "SELECT ns, id, chunk_size, data_chunks, parity_chunks, size, checksums FROM "+t.TableName+" WHERE ns = ?1 AND id = ?2;", ns, id).Scan(&m.NS, &m.ID, &m.ChunkSize, &m.DataChunks, &m.ParityChunks, &m.Size, &m.Checksums); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -233,16 +233,16 @@ func (t *extentModelTable) DelByID(ctx context.Context, d sqldb.Executor, ns str
 }
 
 func (t *extentModelTable) UpdextentPropsByID(ctx context.Context, d sqldb.Executor, m *extentProps, ns string, id kuid.UID) error {
-	_, err := d.ExecContext(ctx, "UPDATE "+t.TableName+" SET (size, chunk_size, data_chunks, parity_chunks, checksums) = (?1, ?2, ?3, ?4, ?5) WHERE ns = ?6 AND id = ?7;", m.Size, m.ChunkSize, m.DataChunks, m.ParityChunks, m.Checksums, ns, id)
+	_, err := d.ExecContext(ctx, "UPDATE "+t.TableName+" SET (size, checksums) = (?1, ?2) WHERE ns = ?3 AND id = ?4;", m.Size, m.Checksums, ns, id)
 	if err != nil {
 		return err
 	}
 	return nil
 }
 
-func (t *extentModelTable) GetextentChunkSizePropsByID(ctx context.Context, d sqldb.Executor, ns string, id kuid.UID) (*extentChunkSizeProps, error) {
-	m := &extentChunkSizeProps{}
-	if err := d.QueryRowContext(ctx, "SELECT chunk_size FROM "+t.TableName+" WHERE ns = ?1 AND id = ?2;", ns, id).Scan(&m.ChunkSize); err != nil {
+func (t *extentModelTable) GetExtentChunkConfigByID(ctx context.Context, d sqldb.Executor, ns string, id kuid.UID) (*ExtentChunkConfig, error) {
+	m := &ExtentChunkConfig{}
+	if err := d.QueryRowContext(ctx, "SELECT chunk_size, data_chunks, parity_chunks FROM "+t.TableName+" WHERE ns = ?1 AND id = ?2;", ns, id).Scan(&m.ChunkSize, &m.DataChunks, &m.ParityChunks); err != nil {
 		return nil, err
 	}
 	return m, nil

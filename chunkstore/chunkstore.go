@@ -11,7 +11,6 @@ type (
 		NS       string
 		ExtentID kuid.UID
 		Idx      uint8
-		Parity   bool
 	}
 
 	PutChunkArgs struct {

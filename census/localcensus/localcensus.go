@@ -285,6 +285,8 @@ func (s *Service) encodeFile(ctx context.Context, ns string, fileID kuid.UID, co
 	}
 	f = io.TeeReader(f, hasher)
 
+	spec := codec.GetSpec()
+
 	fileSizeAcc := int64(0)
 	extentCountAcc := int64(0)
 	logStartTime := time.Now()
@@ -292,7 +294,7 @@ func (s *Service) encodeFile(ctx context.Context, ns string, fileID kuid.UID, co
 	// to process
 	if origSize > 0 {
 		for {
-			ext, err := s.model.CreateNewExtent(ctx, ns)
+			ext, err := s.model.CreateNewExtent(ctx, ns, int64(spec.ChunkSize), int16(spec.DataChunkCount), int16(spec.ParityChunkCount))
 			if err != nil {
 				return "", fileSizeAcc, extentCountAcc, kerrors.WithMsg(err, "Failed creating new extent model")
 			}
@@ -304,9 +306,6 @@ func (s *Service) encodeFile(ctx context.Context, ns string, fileID kuid.UID, co
 				break
 			}
 			ext.Size = int64(extmeta.LogicalSize)
-			ext.ChunkSize = int64(extmeta.ChunkSize)
-			ext.DataChunks = int16(extmeta.DataChunkCount)
-			ext.ParityChunks = int16(extmeta.ParityChunkCount)
 			var checksumJsonBuf strings.Builder
 			if err := json.MarshalWrite(&checksumJsonBuf, extmeta.Checksums); err != nil {
 				return "", fileSizeAcc, extentCountAcc, kerrors.WithMsg(err, "Failed to marshal extent checksums")

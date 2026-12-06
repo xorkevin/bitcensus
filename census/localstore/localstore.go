@@ -98,7 +98,14 @@ func (s *InPlaceFSStore) readIntoWorkingBuf(fsys fs.FS, name string) (retErr err
 }
 
 func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in []byte, repair bool) (retErr error) {
-	if !id.Parity {
+	ext, err := s.model.GetExtentChunkConfig(ctx, id.NS, id.ExtentID)
+	if err != nil {
+		return kerrors.WithMsg(err, "Failed getting extent")
+	}
+	if len(in) != int(ext.ChunkSize) {
+		return kerrors.WithMsg(nil, "Chunk size mismatch with original file extent")
+	}
+	if id.Idx < uint8(ext.DataChunks) {
 		if !repair {
 			return nil
 		}
@@ -108,21 +115,18 @@ func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in
 		}
 		fileExtent, err := s.model.GetFileExtentOffset(ctx, id.NS, id.ExtentID)
 		if err != nil {
-			return kerrors.WithMsg(nil, "Failed getting file extent")
-		}
-		if len(in) != int(fileExtent.ChunkSize) {
-			return kerrors.WithMsg(nil, "Chunk size mismatch with original file extent")
+			return kerrors.WithMsg(err, "Failed getting file extent")
 		}
 		file, err := s.model.GetFileByID(ctx, id.NS, fileExtent.FileID)
 		if err != nil {
-			return kerrors.WithMsg(nil, "Failed getting file of extent")
+			return kerrors.WithMsg(err, "Failed getting file of extent")
 		}
 
-		currentFileOffset := fileExtent.Offset + int64(id.Idx)*fileExtent.ChunkSize
-		if currentFileOffset >= fileExtent.FileSize {
+		currentFileOffset := fileExtent.Offset + int64(id.Idx)*ext.ChunkSize
+		if currentFileOffset >= file.Size {
 			return nil
 		}
-		numWriteBytes := min(fileExtent.ChunkSize, fileExtent.FileSize-currentFileOffset)
+		numWriteBytes := min(ext.ChunkSize, file.Size-currentFileOffset)
 
 		fileWriter, err := kfs.OpenFile(rootDir, file.Name, os.O_WRONLY, 0o666)
 		if err != nil {
@@ -197,7 +201,14 @@ func (s *InPlaceFSStore) Put(ctx context.Context, chunks []chunkstore.PutChunkAr
 }
 
 func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []byte) (retChunkMeta chunkstore.GetChunkMeta, retErr error) {
-	if !id.Parity {
+	ext, err := s.model.GetExtentChunkConfig(ctx, id.NS, id.ExtentID)
+	if err != nil {
+		return chunkstore.GetChunkMeta{}, kerrors.WithMsg(err, "Failed getting extent")
+	}
+	if len(out) != int(ext.ChunkSize) {
+		return chunkstore.GetChunkMeta{}, kerrors.WithMsg(nil, "Chunk size mismatch with original file extent")
+	}
+	if id.Idx < uint8(ext.DataChunks) {
 		rootDir, ok := s.rootDirs[id.NS]
 		if !ok {
 			return chunkstore.GetChunkMeta{}, kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", id.NS))
@@ -272,7 +283,11 @@ func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []b
 }
 
 func (s *InPlaceFSStore) Delete(ctx context.Context, id chunkstore.ChunkID) error {
-	if !id.Parity {
+	ext, err := s.model.GetExtentChunkConfig(ctx, id.NS, id.ExtentID)
+	if err != nil {
+		return kerrors.WithMsg(err, "Failed getting extent")
+	}
+	if id.Idx < uint8(ext.DataChunks) {
 		// ignore deleting in-place data chunks
 		return nil
 	}

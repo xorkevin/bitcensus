@@ -38,6 +38,11 @@ type (
 		Sums []ChunkChecksum `json:"sums"`
 	}
 
+	PutExtentMeta struct {
+		LogicalSize uint32
+		Checksums   ExtentChecksums
+	}
+
 	ExtentMeta struct {
 		NS               string
 		ID               kuid.UID
@@ -91,6 +96,10 @@ func (c *ChunkChecksum) UnmarshalText(text []byte) error {
 	return nil
 }
 
+const (
+	hashKindXXH128 = "xxh128"
+)
+
 func hashChunk(buf []byte) [16]byte {
 	return xxh3.Hash128(buf).Bytes()
 }
@@ -142,6 +151,10 @@ func allocChunkBuffer(chunkSize, count int) ([][]byte, []byte) {
 	return chunks, buf
 }
 
+func (c *Codec) GetSpec() CodecSpec {
+	return c.spec
+}
+
 // EncodeAndPut reads up to an extent data capacity bytes from r, encodes data
 // and parity chunks, computes XXH128 checksums, and writes chunks to
 // [chunkstore.Store].
@@ -150,14 +163,14 @@ func (c *Codec) EncodeAndPut(
 	ns string,
 	extentID kuid.UID,
 	r io.Reader,
-) (ExtentMeta, bool, error) {
+) (PutExtentMeta, bool, error) {
 	nRead, err := io.ReadFull(r, c.workingChunkBuf[:c.workingDataBytes])
 	isEOF := err != nil && (errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF))
 	if err != nil && !isEOF {
-		return ExtentMeta{}, false, kerrors.WithMsg(err, "Failed reading input file")
+		return PutExtentMeta{}, false, kerrors.WithMsg(err, "Failed reading input file")
 	}
 	if nRead == 0 {
-		return ExtentMeta{}, true, nil
+		return PutExtentMeta{}, true, nil
 	}
 	if isEOF {
 		// zero out remaining bytes so that encoding produces correct parity
@@ -165,7 +178,7 @@ func (c *Codec) EncodeAndPut(
 	}
 
 	if err := c.enc.Encode(c.workingChunks); err != nil {
-		return ExtentMeta{}, false, kerrors.WithMsg(err, "Failed encoding chunks")
+		return PutExtentMeta{}, false, kerrors.WithMsg(err, "Failed encoding chunks")
 	}
 
 	checksums := make([]ChunkChecksum, len(c.workingChunks))
@@ -187,7 +200,6 @@ func (c *Codec) EncodeAndPut(
 			NS:       ns,
 			ExtentID: extentID,
 			Idx:      uint8(n),
-			Parity:   !isData,
 		}
 		chunks = append(chunks, chunkstore.PutChunkArgs{
 			ID:       id,
@@ -198,18 +210,14 @@ func (c *Codec) EncodeAndPut(
 		})
 	}
 	if err := c.store.Put(ctx, chunks); err != nil {
-		return ExtentMeta{}, false, kerrors.WithMsg(err, "Failed storing extent chunks")
+		c.l.Err(ctx, err)
+		return PutExtentMeta{}, false, kerrors.WithMsg(err, "Failed storing extent chunks")
 	}
 
-	return ExtentMeta{
-		NS:               ns,
-		ID:               extentID,
-		LogicalSize:      uint32(nRead),
-		ChunkSize:        c.spec.ChunkSize,
-		DataChunkCount:   c.spec.DataChunkCount,
-		ParityChunkCount: c.spec.ParityChunkCount,
+	return PutExtentMeta{
+		LogicalSize: uint32(nRead),
 		Checksums: ExtentChecksums{
-			Kind: "xxh128",
+			Kind: hashKindXXH128,
 			Sums: checksums,
 		},
 	}, isEOF, nil
@@ -255,6 +263,9 @@ func (c *Codec) readExtentIntoBuffer(ctx context.Context, ext ExtentMeta, loadAl
 	if ext.ParityChunkCount != c.spec.ParityChunkCount {
 		return 0, 0, false, kerrors.WithMsg(nil, "Extent and codec parity chunk count do not match")
 	}
+	if ext.Checksums.Kind != hashKindXXH128 {
+		return 0, 0, false, kerrors.WithMsg(nil, "Unknown extent checksum alg")
+	}
 
 	damagedChunkCount := 0
 	damagedDataChunkCount := 0
@@ -278,7 +289,6 @@ func (c *Codec) readExtentIntoBuffer(ctx context.Context, ext ExtentMeta, loadAl
 			NS:       ext.NS,
 			ExtentID: ext.ID,
 			Idx:      uint8(n),
-			Parity:   parity,
 		}
 		if ok := c.readAndVerifyChunk(ctx, id, ext.Checksums.Sums[n].Sum, i); ok {
 			c.workingReconstruct[n] = i
@@ -322,19 +332,17 @@ func (c *Codec) repairExtentInBuffer(ctx context.Context, ext ExtentMeta) error 
 			// not necessary to repair valid chunks
 			continue
 		}
-		parity := n >= int(c.spec.DataChunkCount)
 		id := chunkstore.ChunkID{
 			NS:       ext.NS,
 			ExtentID: ext.ID,
 			Idx:      uint8(n),
-			Parity:   parity,
 		}
 		cksum := hashChunk(i)
 		if cksum != ext.Checksums.Sums[n].Sum {
 			err := kerrors.WithMsg(nil, "Reconstructed extent checksum differs from original")
 			c.l.Err(ctx, err,
 				klog.AInt("idx", n),
-				klog.ABool("parity", parity),
+				klog.ABool("parity", n >= int(c.spec.DataChunkCount)),
 			)
 			return err
 		}
