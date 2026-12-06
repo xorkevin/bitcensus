@@ -130,14 +130,6 @@ func (t *fileModelTable) UpdfilePropsByName(ctx context.Context, d sqldb.Executo
 	return nil
 }
 
-func (t *fileModelTable) GetfileNamePropsByID(ctx context.Context, d sqldb.Executor, ns string, id kuid.UID) (*fileNameProps, error) {
-	m := &fileNameProps{}
-	if err := d.QueryRowContext(ctx, "SELECT name FROM "+t.TableName+" WHERE ns = ?1 AND id = ?2;", ns, id).Scan(&m.Name); err != nil {
-		return nil, err
-	}
-	return m, nil
-}
-
 func (t *fileModelTable) GetfileNamePropsAll(ctx context.Context, d sqldb.Executor, ns string, limit, offset int) (_ []fileNameProps, retErr error) {
 	res := make([]fileNameProps, 0, limit)
 	rows, err := d.QueryContext(ctx, "SELECT name FROM "+t.TableName+" WHERE ns = ?3 ORDER BY name LIMIT ?1 OFFSET ?2;", limit, offset, ns)

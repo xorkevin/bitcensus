@@ -278,6 +278,7 @@ func (c *Codec) readExtentIntoBuffer(ctx context.Context, ext ExtentMeta, loadAl
 			NS:       ext.NS,
 			ExtentID: ext.ID,
 			Idx:      uint8(n),
+			Parity:   parity,
 		}
 		if ok := c.readAndVerifyChunk(ctx, id, ext.Checksums.Sums[n].Sum, i); ok {
 			c.workingReconstruct[n] = i
@@ -356,7 +357,7 @@ func (c *Codec) repairExtentInBuffer(ctx context.Context, ext ExtentMeta) error 
 func (c *Codec) ReadExtent(ctx context.Context, ext ExtentMeta, out []byte) error {
 	ctx = klog.CtxWithAttrs(ctx,
 		klog.AString("ns", ext.NS),
-		klog.AString("extent", ext.ID.Base64()),
+		klog.AString("extent", ext.ID.Hex()),
 	)
 	if len(out) < int(ext.LogicalSize) {
 		return kerrors.WithMsg(nil, "Extent size exceeds output buffer size")
@@ -381,7 +382,7 @@ func (c *Codec) ReadExtent(ctx context.Context, ext ExtentMeta, out []byte) erro
 func (c *Codec) VerifyExtent(ctx context.Context, ext ExtentMeta, repair, repairParity bool, out []byte) (bool, bool, error) {
 	ctx = klog.CtxWithAttrs(ctx,
 		klog.AString("ns", ext.NS),
-		klog.AString("extent", ext.ID.Base64()),
+		klog.AString("extent", ext.ID.Hex()),
 	)
 	if out != nil && len(out) < int(ext.LogicalSize) {
 		return false, false, kerrors.WithMsg(nil, "Extent size exceeds output buffer size")

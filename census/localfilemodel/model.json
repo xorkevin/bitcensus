@@ -107,18 +107,6 @@
         ],
         "fileNameProps": [
           {
-            "kind": "getoneeq",
-            "name": "ByID",
-            "conditions": [
-              {
-                "col": "ns"
-              },
-              {
-                "col": "id"
-              }
-            ]
-          },
-          {
             "kind": "getgroupeq",
             "name": "All",
             "conditions": [

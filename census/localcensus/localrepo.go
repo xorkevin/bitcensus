@@ -387,6 +387,9 @@ func (s *Service) pruneRepoExtents(ctx context.Context, repoName string) (int, i
 			if i.HasFileExtent {
 				continue
 			}
+			s.l.Debug(ctx, "Deleting extent",
+				klog.AString("extent_id", i.ID.Hex()),
+			)
 			// must delete extent data first for idempotency
 			if err := s.store.DeleteExtent(ctx, repoName, i.ID); err != nil {
 				return extentCount, prunedExtentCount, kerrors.WithMsg(err, "Failed deleting extent data")
@@ -395,6 +398,9 @@ func (s *Service) pruneRepoExtents(ctx context.Context, repoName string) (int, i
 				return extentCount, prunedExtentCount, kerrors.WithMsg(err, "Failed deleting extent")
 			}
 			prunedExtentCount++
+			s.l.Debug(ctx, "Deleted extent",
+				klog.AString("extent_id", i.ID.Hex()),
+			)
 		}
 		if len(m) < batchSize {
 			break

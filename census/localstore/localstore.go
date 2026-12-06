@@ -1,6 +1,7 @@
 package localstore
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -21,6 +22,7 @@ type InPlaceFSStore struct {
 	parityDirs map[string]fs.FS
 	rootDirs   map[string]fs.FS
 	model      localfilemodel.Repo
+	workingBuf *bytes.Buffer
 }
 
 func NewInPlaceFSStore(parityDirs, rootDirs map[string]fs.FS, model localfilemodel.Repo) *InPlaceFSStore {
@@ -28,6 +30,7 @@ func NewInPlaceFSStore(parityDirs, rootDirs map[string]fs.FS, model localfilemod
 		parityDirs: parityDirs,
 		rootDirs:   rootDirs,
 		model:      model,
+		workingBuf: &bytes.Buffer{},
 	}
 }
 
@@ -71,6 +74,29 @@ func chunkPath(id chunkstore.ChunkID, tmp bool) string {
 	)
 }
 
+func (s *InPlaceFSStore) readIntoWorkingBuf(fsys fs.FS, name string) (retErr error) {
+	s.workingBuf.Reset()
+
+	f, err := fsys.Open(name)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return kerrors.WithMsg(err, "Failed opening file")
+	}
+	defer func() {
+		if err := f.Close(); err != nil {
+			retErr = errors.Join(retErr, kerrors.WithMsg(err, "Failed closing file"))
+		}
+	}()
+
+	_, err = s.workingBuf.ReadFrom(f)
+	if err != nil {
+		return kerrors.WithMsg(err, "Failed reading file")
+	}
+	return nil
+}
+
 func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in []byte, repair bool) (retErr error) {
 	if !id.Parity {
 		if !repair {
@@ -91,6 +117,13 @@ func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in
 		if err != nil {
 			return kerrors.WithMsg(nil, "Failed getting file of extent")
 		}
+
+		currentFileOffset := fileExtent.Offset + int64(id.Idx)*fileExtent.ChunkSize
+		if currentFileOffset >= fileExtent.FileSize {
+			return nil
+		}
+		numWriteBytes := min(fileExtent.ChunkSize, fileExtent.FileSize-currentFileOffset)
+
 		fileWriter, err := kfs.OpenFile(rootDir, file.Name, os.O_WRONLY, 0o666)
 		if err != nil {
 			return kerrors.WithMsg(err, "Failed opening file")
@@ -107,7 +140,7 @@ func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in
 		if _, err := fileWriteSeeker.Seek(fileExtent.Offset, io.SeekStart); err != nil {
 			return kerrors.WithMsg(err, "Failed seeking file")
 		}
-		if _, err := fileWriteSeeker.Write(in); err != nil {
+		if _, err := fileWriteSeeker.Write(in[:numWriteBytes]); err != nil {
 			return kerrors.WithMsg(err, "Failed writing to file")
 		}
 		return nil
@@ -117,7 +150,16 @@ func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in
 	if !ok {
 		return kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", id.NS))
 	}
+
+	// do not overwrite existing file if equal
 	chunkfpath := chunkPath(id, false)
+	if err := s.readIntoWorkingBuf(parityDir, chunkfpath); err != nil {
+		return err
+	}
+	if bytes.Equal(s.workingBuf.Bytes(), in) {
+		return nil
+	}
+
 	tmpchunkfpath := chunkPath(id, true)
 	abschunkfpath, err := kfs.FullFilePath(parityDir, chunkfpath)
 	if err != nil {

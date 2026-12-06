@@ -134,6 +134,7 @@ type (
 	FileExtentOffset struct {
 		FileID    kuid.UID
 		Offset    int64
+		FileSize  int64
 		ChunkSize int64
 		Name      string
 	}
@@ -277,6 +278,9 @@ func (r *repo) ListExtents(ctx context.Context, ns string, limit int, afterID ku
 		return m, nil
 	}
 	ids := make([]kuid.UID, 0, len(m))
+	for _, i := range m {
+		ids = append(ids, i.ID)
+	}
 	fexts, err := r.fileExtentTable.GetfileExtentExtentIDPropsInIDs(ctx, r.db, ns, ids, len(m), 0)
 	if err != nil {
 		return nil, kerrors.WithMsg(err, "Failed getting file extents")
@@ -371,13 +375,14 @@ func (r *repo) GetFileExtentOffset(ctx context.Context, ns string, extentID kuid
 	if err != nil {
 		return nil, kerrors.WithMsg(err, "Failed getting extent")
 	}
-	file, err := r.fileTable.GetfileNamePropsByID(ctx, r.db, ns, fileExtent.FileID)
+	file, err := r.fileTable.GetFileByID(ctx, r.db, ns, fileExtent.FileID)
 	if err != nil {
 		return nil, kerrors.WithMsg(err, "Failed getting file")
 	}
 	return &FileExtentOffset{
 		FileID:    fileExtent.FileID,
 		Offset:    fileExtent.Offset,
+		FileSize:  file.Size,
 		ChunkSize: ext.ChunkSize,
 		Name:      file.Name,
 	}, nil
