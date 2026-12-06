@@ -73,10 +73,10 @@ type (
 	}
 
 	IngestFlags struct {
-		DryRun      bool
-		Update      bool
-		ForceVerify bool
-		Prune       bool
+		DryRun       bool
+		Update       bool
+		VerifyBefore time.Time
+		Prune        bool
 	}
 
 	VerifyFlags struct {
@@ -115,7 +115,7 @@ func NewService(ctx context.Context, log klog.Logger, cfg Config) (retService *S
 
 func (s *Service) Close() (retErr error) {
 	if s.dbCloser != nil {
-		if err := s.Close(); err != nil {
+		if err := s.dbCloser.Close(); err != nil {
 			retErr = errors.Join(retErr, kerrors.WithMsg(err, "Failed closing db"))
 		}
 	}
@@ -380,8 +380,8 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 		klog.AString("fpath", fpath),
 	)
 
-	if !flags.ForceVerify {
-		if !missingHash && !missingExtents && !sizeDiffers && !modTimeDiffers {
+	if !missingHash && !missingExtents && !sizeDiffers && !modTimeDiffers {
+		if flags.VerifyBefore.IsZero() || time.Unix(0, file.LastVerifiedAt).After(flags.VerifyBefore) {
 			s.l.Debug(ctx, "Skipping unchanged file on matching size and modtime")
 			return true, nil
 		}
@@ -410,7 +410,9 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 			s.l.Warn(ctx, "Size mismatch - updating")
 		} else {
 			fileValid, skipped, err := s.VerifyFile(ctx, ns, fpath, VerifyFlags{
-				Repair: false,
+				Before:   flags.VerifyBefore,
+				Repair:   false,
+				ReadOnly: false,
 			})
 			if err != nil {
 				return false, err
@@ -517,7 +519,7 @@ func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.
 		}
 
 		extdatabuf := s.getWorkingBuf(int(extmeta.ChunkSize) * (int(extmeta.DataChunkCount) + int(extmeta.ParityChunkCount)))[:extmeta.LogicalSize]
-		extentValid, repairedExtent, err := codec.VerifyExtent(ctx, extmeta, flags.Repair, !flags.ReadOnly, extdatabuf)
+		extentValid, repairedExtent, err := codec.VerifyExtent(ctx, extmeta, !flags.ReadOnly && flags.Repair, !flags.ReadOnly, extdatabuf)
 		if err != nil {
 			return "", fileSizeAcc, extentCountAcc, false, kerrors.WithMsg(err, "Failed to verify extent")
 		}
@@ -568,18 +570,6 @@ func (s *Service) verifyFileExtents(ctx context.Context, ns string, fileID kuid.
 }
 
 func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags VerifyFlags) (retFileValid bool, retSkipped bool, retErr error) {
-	rootDir, ok := s.rootDirs[ns]
-	if !ok {
-		return false, false, kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", ns))
-	}
-	info, err := fs.Stat(rootDir, fpath)
-	if err != nil {
-		return false, false, kerrors.WithMsg(err, "Failed to stat file")
-	}
-	if info.IsDir() {
-		return false, false, kerrors.WithMsg(nil, "File is dir")
-	}
-
 	ctx = klog.CtxWithAttrs(ctx,
 		klog.AString("ns", ns),
 		klog.AString("fpath", fpath),
@@ -592,6 +582,29 @@ func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags Verify
 			return false, true, nil
 		}
 		return false, false, kerrors.WithMsg(err, "Failed getting file model")
+	}
+
+	if !flags.Before.IsZero() && time.Unix(0, file.LastVerifiedAt).After(flags.Before) {
+		s.l.Debug(ctx, "Skipping recently verified file")
+		return true, true, nil
+	}
+
+	rootDir, ok := s.rootDirs[ns]
+	if !ok {
+		return false, false, kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", ns))
+	}
+
+	info, err := fs.Stat(rootDir, fpath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			s.l.Warn(ctx, "File does not exist")
+			return false, false, nil
+		}
+		return false, false, kerrors.WithMsg(err, "Failed to stat file")
+	}
+	if info.IsDir() {
+		s.l.Warn(ctx, "File path is dir")
+		return false, false, nil
 	}
 
 	codec := s.codecs[ns]

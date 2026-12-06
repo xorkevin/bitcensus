@@ -69,13 +69,13 @@ func (s *Service) syncRepo(ctx context.Context, repoName string, flags IngestFla
 			}
 		}
 	}
-	if repoInvalidFileCount != 0 {
-		s.l.Warn(ctx, "Synced repo",
+	if repoInvalidFileCount == 0 {
+		s.l.Info(ctx, "Synced repo",
 			klog.AInt("file_count", repoFileCount),
 			klog.AInt("invalid_file_count", repoInvalidFileCount),
 		)
 	} else {
-		s.l.Info(ctx, "Synced repo",
+		s.l.Warn(ctx, "Synced repo",
 			klog.AInt("file_count", repoFileCount),
 			klog.AInt("invalid_file_count", repoInvalidFileCount),
 		)
@@ -256,6 +256,108 @@ func (s *Service) SyncRepos(ctx context.Context, flags IngestFlags) (bool, error
 	return true, nil
 }
 
+func (s *Service) VerifyRepo(ctx context.Context, repoName string, flags VerifyFlags) (int, int, int, error) {
+	cfg, ok := s.cfg.Repos[repoName]
+	if !ok {
+		return 0, 0, 0, kerrors.WithMsg(nil, fmt.Sprintf("Invalid repo: %s", repoName))
+	}
+
+	ctx = klog.CtxWithAttrs(ctx,
+		klog.AString("repo", repoName),
+		klog.AString("reporoot", cfg.Root),
+	)
+	s.l.Info(ctx, "Verifying repo")
+
+	verifiedFileCount := 0
+	invalidFileCount := 0
+	skippedFileCount := 0
+	const batchSize = 256
+	cursor := ""
+	for {
+		names, err := s.model.ListFileNames(ctx, repoName, batchSize, cursor)
+		if err != nil {
+			return verifiedFileCount, invalidFileCount, skippedFileCount, kerrors.WithMsg(err, "Failed to list db files")
+		}
+		if len(names) == 0 {
+			break
+		}
+		for _, i := range names {
+			fileValid, skipped, err := s.VerifyFile(ctx, repoName, i, flags)
+			if err != nil {
+				return verifiedFileCount, invalidFileCount, skippedFileCount, kerrors.WithMsg(err, fmt.Sprintf("Failed verifying file: %s", i))
+			}
+			if fileValid {
+				if skipped {
+					skippedFileCount++
+				} else {
+					verifiedFileCount++
+				}
+			} else {
+				invalidFileCount++
+			}
+		}
+		if len(names) < batchSize {
+			break
+		}
+		cursor = names[len(names)-1]
+	}
+
+	if invalidFileCount == 0 {
+		s.l.Info(ctx, "Verified repo",
+			klog.AInt("verified_file_count", verifiedFileCount),
+			klog.AInt("invalid_file_count", invalidFileCount),
+			klog.AInt("skipped_file_count", skippedFileCount),
+		)
+	} else {
+		s.l.Warn(ctx, "Verified repo",
+			klog.AInt("verified_file_count", verifiedFileCount),
+			klog.AInt("invalid_file_count", invalidFileCount),
+			klog.AInt("skipped_file_count", skippedFileCount),
+		)
+	}
+
+	return verifiedFileCount, invalidFileCount, skippedFileCount, nil
+}
+
+func (s *Service) VerifyRepos(ctx context.Context, flags VerifyFlags) (int, int, error) {
+	allVerifiedFileCount := 0
+	allInvalidFileCount := 0
+	allSkippedFileCount := 0
+	repoCount := 0
+	invalidRepoCount := 0
+	for _, k := range s.repoNames {
+		repoVerifiedFileCount, repoInvalidFileCount, repoSkippedFileCount, err := s.VerifyRepo(ctx, k, flags)
+		if err != nil {
+			return allVerifiedFileCount, allInvalidFileCount, kerrors.WithMsg(err, fmt.Sprintf("Failed verifying repo: %s", k))
+		}
+		allVerifiedFileCount += repoVerifiedFileCount
+		allInvalidFileCount += repoInvalidFileCount
+		allSkippedFileCount += repoSkippedFileCount
+		repoCount++
+		if repoInvalidFileCount != 0 {
+			invalidRepoCount++
+		}
+	}
+	if invalidRepoCount == 0 {
+		s.l.Info(ctx, "Verified all repos",
+			klog.AInt("verified_file_count", allVerifiedFileCount),
+			klog.AInt("invalid_file_count", allInvalidFileCount),
+			klog.AInt("skipped_file_count", allSkippedFileCount),
+			klog.AInt("repo_count", repoCount),
+			klog.AInt("invalid_repo_count", invalidRepoCount),
+		)
+	} else {
+		s.l.Warn(ctx, "Verified all repos",
+			klog.AInt("verified_file_count", allVerifiedFileCount),
+			klog.AInt("invalid_file_count", allInvalidFileCount),
+			klog.AInt("skipped_file_count", allSkippedFileCount),
+			klog.AInt("repo_count", repoCount),
+			klog.AInt("invalid_repo_count", invalidRepoCount),
+		)
+	}
+	return allVerifiedFileCount, allInvalidFileCount, nil
+}
+
 func (s *Service) pruneRepoExtents(ctx context.Context, repoName string) (int, int, error) {
 	_, ok := s.cfg.Repos[repoName]
 	if !ok {
@@ -387,7 +489,7 @@ func (s *Service) ExportRepo(ctx context.Context, repoName string, w io.Writer) 
 	return nil
 }
 
-func (s *Service) ImportRepo(ctx context.Context, r io.Reader, repoName string, override bool) error {
+func (s *Service) ImportRepo(ctx context.Context, repoName string, r io.Reader, override bool) error {
 	_, ok := s.cfg.Repos[repoName]
 	if !ok {
 		return kerrors.WithMsg(nil, fmt.Sprintf("Invalid repo: %s", repoName))
