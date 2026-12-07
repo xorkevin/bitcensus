@@ -677,9 +677,7 @@ func TestRepair(t *testing.T) {
 			return nil
 		}
 
-		for i := damageSize; i < fileSize; i += damageIncr {
-			assert.NoError(injectDamage(i))
-
+		verifyFile := func() {
 			verifiedCount, invalidCount, err := census.VerifyRepos(t.Context(), VerifyFlags{})
 			assert.NoError(err)
 			assert.Equal(0, verifiedCount)
@@ -711,6 +709,16 @@ func TestRepair(t *testing.T) {
 				assert.NoError(err)
 				assert.Equal(expectedHash, blake2b.Sum512(fixedBytes))
 			}
+		}
+
+		for i := damageSize; i < fileSize+damageIncr*3; i += damageIncr {
+			assert.NoError(injectDamage(i))
+			verifyFile()
+		}
+
+		for i := range 3 {
+			assert.NoError(os.Truncate(inpFileName, fileSize-int64(i+1)*damageIncr))
+			verifyFile()
 		}
 	}
 }

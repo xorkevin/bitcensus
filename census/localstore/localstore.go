@@ -55,16 +55,7 @@ func extentPath(ns string, extentID kuid.UID) string {
 	)
 }
 
-func chunkPath(id chunkstore.ChunkID, tmp bool) string {
-	if tmp {
-		return path.Join(
-			id.NS,
-			byteToHex(id.ExtentID.Array()[14]),
-			byteToHex(id.ExtentID.Array()[15]),
-			id.ExtentID.Hex(),
-			byteToHex(id.Idx)+".tmp",
-		)
-	}
+func chunkPath(id chunkstore.ChunkID) string {
 	return path.Join(
 		id.NS,
 		byteToHex(id.ExtentID.Array()[14]),
@@ -157,7 +148,7 @@ func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in
 	}
 
 	// do not overwrite existing file if equal
-	chunkfpath := chunkPath(id, false)
+	chunkfpath := chunkPath(id)
 	if err := s.readIntoWorkingBuf(parityDir, chunkfpath); err != nil {
 		return err
 	}
@@ -165,30 +156,9 @@ func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in
 		return nil
 	}
 
-	tmpchunkfpath := chunkPath(id, true)
-	abschunkfpath, err := kfs.FullFilePath(parityDir, chunkfpath)
-	if err != nil {
-		return kerrors.WithMsg(err, "Failed computing chunk file abs path")
+	if err := kfs.WriteFile(parityDir, chunkfpath, in, 0o666); err != nil {
+		return kerrors.WithMsg(err, "Failed writing chunk file")
 	}
-	abstmpchunkfpath, err := kfs.FullFilePath(parityDir, tmpchunkfpath)
-	if err != nil {
-		return kerrors.WithMsg(err, "Failed computing tmp chunk file abs path")
-	}
-	if err := kfs.WriteFile(parityDir, tmpchunkfpath, in, 0o666); err != nil {
-		return kerrors.WithMsg(err, "Failed writing tmp chunk file")
-	}
-	tmpFileExists := true
-	defer func() {
-		if tmpFileExists {
-			if err := kfs.Remove(parityDir, tmpchunkfpath); err != nil {
-				retErr = errors.Join(retErr, kerrors.WithMsg(err, "Failed to remove tmp chunk file"))
-			}
-		}
-	}()
-	if err := os.Rename(abstmpchunkfpath, abschunkfpath); err != nil {
-		return kerrors.WithMsg(err, "Failed to promote tmp chunk file to chunk file")
-	}
-	tmpFileExists = false
 	return nil
 }
 
@@ -261,7 +231,7 @@ func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []b
 	if !ok {
 		return chunkstore.GetChunkMeta{}, kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", id.NS))
 	}
-	chunkfpath := chunkPath(id, false)
+	chunkfpath := chunkPath(id)
 	info, err := fs.Stat(parityDir, chunkfpath)
 	if err != nil {
 		return chunkstore.GetChunkMeta{}, kerrors.WithMsg(err, "Failed to stat chunk file")
@@ -304,12 +274,8 @@ func (s *InPlaceFSStore) Delete(ctx context.Context, id chunkstore.ChunkID) erro
 	if !ok {
 		return kerrors.WithMsg(nil, fmt.Sprintf("Unknown namespace: %s", id.NS))
 	}
-	chunkfpath := chunkPath(id, false)
-	tmpchunkfpath := chunkPath(id, true)
+	chunkfpath := chunkPath(id)
 	if err := kfs.Remove(parityDir, chunkfpath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return kerrors.WithMsg(err, "Failed to remove chunk file")
-	}
-	if err := kfs.Remove(parityDir, tmpchunkfpath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return kerrors.WithMsg(err, "Failed to remove chunk file")
 	}
 	return nil

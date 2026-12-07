@@ -627,15 +627,15 @@ func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags Verify
 		klog.AString("size", bytefmt.ToString(float64(file.Size))),
 	)
 
-	if sizeDiffers {
-		s.l.Warn(ctx, "File size differs",
-			klog.AInt64("recorded", file.Size),
-			klog.AInt64("current", info.Size()),
-		)
-		return false, false, nil
-	}
-
 	if codec == nil || missingExtents {
+		if sizeDiffers {
+			s.l.Warn(ctx, "File size differs",
+				klog.AInt64("recorded", file.Size),
+				klog.AInt64("current", info.Size()),
+			)
+			return false, false, nil
+		}
+
 		if missingExtents {
 			s.l.Debug(ctx, "Hashing file due to missing extents")
 		}
@@ -662,6 +662,16 @@ func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags Verify
 			return false, false, nil
 		}
 	} else {
+		if sizeDiffers {
+			s.l.Warn(ctx, "File size differs",
+				klog.AInt64("recorded", file.Size),
+				klog.AInt64("current", info.Size()),
+			)
+			if flags.ReadOnly || !flags.Repair {
+				return false, false, nil
+			}
+		}
+
 		fileHash, fileSizeAcc, extentCountAcc, extentsValid, err := s.verifyFileExtents(ctx, ns, file.ID, codec, file.Size, file.ExtentCount, flags)
 		if err != nil {
 			return false, false, err
@@ -677,6 +687,21 @@ func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags Verify
 			return false, false, nil
 		}
 		file.ExtentCount = extentCountAcc
+		if !flags.ReadOnly && flags.Repair {
+			if info.Size() > file.Size {
+				s.l.Info(ctx, "Truncating original file to target size",
+					klog.AInt64("orig_size", info.Size()),
+					klog.AInt64("target_size", file.Size),
+				)
+				fullFilePath, err := kfs.FullFilePath(rootDir, fpath)
+				if err != nil {
+					return false, false, kerrors.WithMsg(err, "Failed computing file abs path")
+				}
+				if err := os.Truncate(filepath.FromSlash(fullFilePath), file.Size); err != nil {
+					return false, false, kerrors.WithMsg(err, "Failed truncating file")
+				}
+			}
+		}
 	}
 
 	file.ModTime = info.ModTime().UnixNano()
