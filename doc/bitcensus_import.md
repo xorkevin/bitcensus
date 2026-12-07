@@ -1,10 +1,10 @@
 ## bitcensus import
 
-Imports repo dbs
+Imports repo data
 
 ### Synopsis
 
-Imports repo dbs
+Imports repo data
 
 ```
 bitcensus import [flags]
@@ -13,10 +13,9 @@ bitcensus import [flags]
 ### Options
 
 ```
-  -f, --force                 overwrite existing files in the db
-  -h, --help                  help for import
-  -r, --repo string           repo name
-      --state-db-dir string   state db directory (default is $XDG_DATA_HOME/bitcensus)
+  -h, --help          help for import
+  -r, --repo string   repo name
+  -u, --update        overwrite existing files in the db
 ```
 
 ### Options inherited from parent commands

@@ -1,10 +1,10 @@
 ## bitcensus export
 
-Exports repo dbs
+Exports repo data
 
 ### Synopsis
 
-Exports repo dbs
+Exports repo data
 
 ```
 bitcensus export [flags]
@@ -13,9 +13,8 @@ bitcensus export [flags]
 ### Options
 
 ```
-  -h, --help                  help for export
-  -r, --repo string           repo name
-      --state-db-dir string   state db directory (default is $XDG_DATA_HOME/bitcensus)
+  -h, --help          help for export
+  -r, --repo string   repo name
 ```
 
 ### Options inherited from parent commands

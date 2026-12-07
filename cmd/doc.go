@@ -42,6 +42,10 @@ func (c *Cmd) getDocCmd() *cobra.Command {
 }
 
 func (c *Cmd) execDocMan(cmd *cobra.Command, args []string) {
+	c.rootCmd.InitDefaultCompletionCmd()
+	if completionCmd, _, err := c.rootCmd.Find([]string{"completion"}); err == nil && completionCmd != nil {
+		completionCmd.DisableAutoGenTag = true
+	}
 	if err := doc.GenManTree(c.rootCmd, &doc.GenManHeader{
 		Title:   "bitcensus",
 		Section: "1",
@@ -52,6 +56,10 @@ func (c *Cmd) execDocMan(cmd *cobra.Command, args []string) {
 }
 
 func (c *Cmd) execDocMd(cmd *cobra.Command, args []string) {
+	c.rootCmd.InitDefaultCompletionCmd()
+	if completionCmd, _, err := c.rootCmd.Find([]string{"completion"}); err == nil && completionCmd != nil {
+		completionCmd.DisableAutoGenTag = true
+	}
 	if err := doc.GenMarkdownTree(c.rootCmd, c.docFlags.outputDir); err != nil {
 		c.logFatal(err)
 		return

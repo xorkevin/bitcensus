@@ -1,29 +1,29 @@
 .nh
-.TH "bitcensus" "1" "Apr 2024" "" ""
+.TH "bitcensus" "1" "Dec 2026" "" ""
 
 .SH NAME
-.PP
 bitcensus-verify - Verifies files
 
 
 .SH SYNOPSIS
-.PP
 \fBbitcensus verify [flags]\fP
 
 
 .SH DESCRIPTION
-.PP
 Verifies files
 
 
 .SH OPTIONS
-.PP
 \fB-b\fP, \fB--before\fP="168h"
 	age of files to verify ("now" will verify all)
 
 .PP
 \fB-h\fP, \fB--help\fP[=false]
 	help for verify
+
+.PP
+\fB--read-only\fP[=false]
+	do not write to any files, including parity files
 
 .PP
 \fB--repair\fP[=false]
@@ -33,13 +33,8 @@ Verifies files
 \fB-r\fP, \fB--repo\fP=""
 	repo name (empty means all)
 
-.PP
-\fB--state-db-dir\fP=""
-	state db directory (default is $XDG_DATA_HOME/bitcensus)
-
 
 .SH OPTIONS INHERITED FROM PARENT COMMANDS
-.PP
 \fB--config\fP=""
 	config file (default is $XDG_CONFIG_HOME/bitcensus.json)
 
@@ -53,5 +48,4 @@ Verifies files
 
 
 .SH SEE ALSO
-.PP
 \fBbitcensus(1)\fP

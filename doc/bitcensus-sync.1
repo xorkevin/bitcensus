@@ -1,25 +1,21 @@
 .nh
-.TH "bitcensus" "1" "Apr 2024" "" ""
+.TH "bitcensus" "1" "Dec 2026" "" ""
 
 .SH NAME
-.PP
 bitcensus-sync - Syncs repo dbs
 
 
 .SH SYNOPSIS
-.PP
 \fBbitcensus sync [flags]\fP
 
 
 .SH DESCRIPTION
-.PP
 Syncs repo dbs
 
 
 .SH OPTIONS
-.PP
 \fB-c\fP, \fB--checksum\fP[=false]
-	hashes files regardless of file size and modtime heuristic
+	re-verifies files regardless of file size and modtime heuristic
 
 .PP
 \fB-n\fP, \fB--dry-run\fP[=false]
@@ -38,16 +34,11 @@ Syncs repo dbs
 	repo name (empty means all)
 
 .PP
-\fB--state-db-dir\fP=""
-	state db directory (default is $XDG_DATA_HOME/bitcensus)
-
-.PP
 \fB-u\fP, \fB--update\fP[=false]
 	updates files in db even if checksum differs
 
 
 .SH OPTIONS INHERITED FROM PARENT COMMANDS
-.PP
 \fB--config\fP=""
 	config file (default is $XDG_CONFIG_HOME/bitcensus.json)
 
@@ -61,5 +52,4 @@ Syncs repo dbs
 
 
 .SH SEE ALSO
-.PP
 \fBbitcensus(1)\fP

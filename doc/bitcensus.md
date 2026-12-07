@@ -19,8 +19,9 @@ A file system census utility
 
 * [bitcensus completion](bitcensus_completion.md)	 - Generate the autocompletion script for the specified shell
 * [bitcensus doc](bitcensus_doc.md)	 - Generate documentation for bitcensus
-* [bitcensus export](bitcensus_export.md)	 - Exports repo dbs
-* [bitcensus import](bitcensus_import.md)	 - Imports repo dbs
+* [bitcensus export](bitcensus_export.md)	 - Exports repo data
+* [bitcensus import](bitcensus_import.md)	 - Imports repo data
+* [bitcensus prune](bitcensus_prune.md)	 - Prunes repo data
 * [bitcensus sync](bitcensus_sync.md)	 - Syncs repo dbs
 * [bitcensus verify](bitcensus_verify.md)	 - Verifies files
 
