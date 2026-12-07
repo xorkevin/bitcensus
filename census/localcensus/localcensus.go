@@ -73,10 +73,10 @@ type (
 	}
 
 	IngestFlags struct {
-		DryRun       bool
 		Update       bool
-		VerifyBefore time.Time
 		Prune        bool
+		VerifyBefore time.Time
+		DryRun       bool
 	}
 
 	VerifyFlags struct {
@@ -118,6 +118,7 @@ func (s *Service) Close() (retErr error) {
 		if err := s.dbCloser.Close(); err != nil {
 			retErr = errors.Join(retErr, kerrors.WithMsg(err, "Failed closing db"))
 		}
+		s.dbCloser = nil
 	}
 	return
 }
@@ -380,7 +381,7 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 	)
 
 	if !missingHash && !missingExtents && !sizeDiffers && !modTimeDiffers {
-		if flags.VerifyBefore.IsZero() || time.Unix(0, file.LastVerifiedAt).After(flags.VerifyBefore) {
+		if flags.VerifyBefore.IsZero() || !time.Unix(0, file.LastVerifiedAt).Before(flags.VerifyBefore) {
 			s.l.Debug(ctx, "Skipping unchanged file on matching size and modtime")
 			return true, nil
 		}
@@ -583,7 +584,7 @@ func (s *Service) VerifyFile(ctx context.Context, ns, fpath string, flags Verify
 		return false, false, kerrors.WithMsg(err, "Failed getting file model")
 	}
 
-	if !flags.Before.IsZero() && time.Unix(0, file.LastVerifiedAt).After(flags.Before) {
+	if !flags.Before.IsZero() && !time.Unix(0, file.LastVerifiedAt).Before(flags.Before) {
 		s.l.Debug(ctx, "Skipping recently verified file")
 		return true, true, nil
 	}

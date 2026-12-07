@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -10,7 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
-	"xorkevin.dev/bitcensus/census"
+	"xorkevin.dev/bitcensus/census/localcensus"
 	"xorkevin.dev/kerrors"
 	"xorkevin.dev/klog"
 )
@@ -19,6 +20,7 @@ type (
 	Cmd struct {
 		rootCmd     *cobra.Command
 		log         *klog.LevelLogger
+		c           *localcensus.Service
 		version     string
 		rootFlags   rootFlags
 		censusFlags censusFlags
@@ -32,15 +34,14 @@ type (
 	}
 
 	censusFlags struct {
-		stateDBDir string
-		prune      bool
-		update     bool
-		checksum   bool
-		force      bool
-		dryRun     bool
-		before     string
-		repair     bool
-		repo       string
+		update   bool
+		prune    bool
+		checksum bool
+		dryRun   bool
+		before   string
+		repair   bool
+		readOnly bool
+		repo     string
 	}
 )
 
@@ -57,14 +58,15 @@ func (c *Cmd) Execute() {
 		Long:              `A file system census utility`,
 		Version:           c.version,
 		PersistentPreRun:  c.initConfig,
+		PersistentPostRun: c.postCmd,
 		DisableAutoGenTag: true,
 	}
 	rootCmd.PersistentFlags().StringVar(&c.rootFlags.cfgFile, "config", "", "config file (default is $XDG_CONFIG_HOME/bitcensus.json)")
 	rootCmd.PersistentFlags().StringVar(&c.rootFlags.logLevel, "log-level", "info", "log level")
 	rootCmd.PersistentFlags().BoolVar(&c.rootFlags.logJSON, "log-json", false, "output json logs")
 
-	viper.SetDefault("statedbdir", getXDGDataDir())
-	viper.SetDefault("repos", census.SyncConfig{})
+	viper.SetDefault("datadir", getXDGDataDir())
+	viper.SetDefault("repos", map[string]localcensus.RepoConfig{})
 
 	c.rootCmd = rootCmd
 
@@ -72,21 +74,9 @@ func (c *Cmd) Execute() {
 	rootCmd.AddCommand(c.getDocCmd())
 
 	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		c.logFatal(err)
 		return
 	}
-}
-
-func (c *Cmd) getStateDBDir() string {
-	dbdir := c.censusFlags.stateDBDir
-	if dbdir == "" {
-		dbdir = viper.GetString("statedbdir")
-		if dbdir == "" {
-			dbdir = "."
-		}
-	}
-	return dbdir
 }
 
 // initConfig reads in config file and ENV variables if set.
@@ -131,9 +121,61 @@ func (c *Cmd) initConfig(cmd *cobra.Command, args []string) {
 	}
 }
 
+func (c *Cmd) getCensus() (*localcensus.Service, error) {
+	if c.c != nil {
+		return c.c, nil
+	}
+
+	var cfg localcensus.Config
+	if err := viper.Unmarshal(&cfg); err != nil {
+		c.logFatal(kerrors.WithMsg(err, "Failed to read bitcensus config"))
+		return nil, nil
+	}
+	if cfg.DataDir == "" {
+		cfg.DataDir = "."
+	}
+	cen, err := localcensus.NewService(context.Background(), c.log.Logger, cfg)
+	if err != nil {
+		return nil, err
+	}
+	c.c = cen
+	return cen, nil
+}
+
+func (c *Cmd) postCmd(cmd *cobra.Command, args []string) {
+	if err := c.close(); err != nil {
+		c.logFatal(err)
+		return
+	}
+}
+
+func (c *Cmd) close() (retErr error) {
+	if c.c != nil {
+		if err := c.c.Close(); err != nil {
+			retErr = errors.Join(retErr, err)
+		}
+		c.c = nil
+	}
+	return
+}
+
 func (c *Cmd) logFatal(err error) {
-	c.log.Err(context.Background(), err)
+	if e := c.close(); e != nil {
+		err = errors.Join(err, e)
+	}
+	if c.log == nil {
+		fmt.Fprintln(os.Stderr, err)
+	} else {
+		c.log.Err(context.Background(), err)
+	}
 	os.Exit(1)
+}
+
+func (c *Cmd) exit(code int) {
+	if err := c.close(); err != nil {
+		c.log.Err(context.Background(), err)
+	}
+	os.Exit(code)
 }
 
 func getXDGDataDir() string {

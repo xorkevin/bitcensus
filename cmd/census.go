@@ -6,8 +6,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
-	"xorkevin.dev/bitcensus/census"
+	"xorkevin.dev/bitcensus/census/localcensus"
 	"xorkevin.dev/kerrors"
 	"xorkevin.dev/klog"
 )
@@ -20,10 +19,9 @@ func (c *Cmd) addCensusCmds(cmd *cobra.Command) {
 		Run:               c.execSync,
 		DisableAutoGenTag: true,
 	}
-	syncCmd.PersistentFlags().StringVar(&c.censusFlags.stateDBDir, "state-db-dir", "", "state db directory (default is $XDG_DATA_HOME/bitcensus)")
-	syncCmd.PersistentFlags().BoolVar(&c.censusFlags.prune, "prune", false, "removes deleted files from the db")
 	syncCmd.PersistentFlags().BoolVarP(&c.censusFlags.update, "update", "u", false, "updates files in db even if checksum differs")
-	syncCmd.PersistentFlags().BoolVarP(&c.censusFlags.checksum, "checksum", "c", false, "hashes files regardless of file size and modtime heuristic")
+	syncCmd.PersistentFlags().BoolVar(&c.censusFlags.prune, "prune", false, "removes deleted files from the db")
+	syncCmd.PersistentFlags().BoolVarP(&c.censusFlags.checksum, "checksum", "c", false, "re-verifies files regardless of file size and modtime heuristic")
 	syncCmd.PersistentFlags().BoolVarP(&c.censusFlags.dryRun, "dry-run", "n", false, "do not modify the db and dry run the operation")
 	syncCmd.PersistentFlags().StringVarP(&c.censusFlags.repo, "repo", "r", "", "repo name (empty means all)")
 	cmd.AddCommand(syncCmd)
@@ -35,71 +33,82 @@ func (c *Cmd) addCensusCmds(cmd *cobra.Command) {
 		Run:               c.execVerify,
 		DisableAutoGenTag: true,
 	}
-	verifyCmd.PersistentFlags().StringVar(&c.censusFlags.stateDBDir, "state-db-dir", "", "state db directory (default is $XDG_DATA_HOME/bitcensus)")
 	verifyCmd.PersistentFlags().StringVarP(&c.censusFlags.before, "before", "b", "168h", "age of files to verify (\"now\" will verify all)")
 	verifyCmd.PersistentFlags().BoolVar(&c.censusFlags.repair, "repair", false, "attempt to repair corrupted files")
+	verifyCmd.PersistentFlags().BoolVar(&c.censusFlags.readOnly, "read-only", false, "do not write to any files, including parity files")
 	verifyCmd.PersistentFlags().StringVarP(&c.censusFlags.repo, "repo", "r", "", "repo name (empty means all)")
 	cmd.AddCommand(verifyCmd)
 
 	exportCmd := &cobra.Command{
 		Use:               "export",
-		Short:             "Exports repo dbs",
-		Long:              `Exports repo dbs`,
+		Short:             "Exports repo data",
+		Long:              `Exports repo data`,
 		Run:               c.execExport,
 		DisableAutoGenTag: true,
 	}
-	exportCmd.PersistentFlags().StringVar(&c.censusFlags.stateDBDir, "state-db-dir", "", "state db directory (default is $XDG_DATA_HOME/bitcensus)")
 	exportCmd.PersistentFlags().StringVarP(&c.censusFlags.repo, "repo", "r", "", "repo name")
 	exportCmd.MarkPersistentFlagRequired("repo")
 	cmd.AddCommand(exportCmd)
 
 	importCmd := &cobra.Command{
 		Use:               "import",
-		Short:             "Imports repo dbs",
-		Long:              `Imports repo dbs`,
+		Short:             "Imports repo data",
+		Long:              `Imports repo data`,
 		Run:               c.execImport,
 		DisableAutoGenTag: true,
 	}
-	importCmd.PersistentFlags().StringVar(&c.censusFlags.stateDBDir, "state-db-dir", "", "state db directory (default is $XDG_DATA_HOME/bitcensus)")
-	importCmd.PersistentFlags().BoolVarP(&c.censusFlags.force, "force", "f", false, "overwrite existing files in the db")
+	importCmd.PersistentFlags().BoolVarP(&c.censusFlags.update, "update", "u", false, "overwrite existing files in the db")
 	importCmd.PersistentFlags().StringVarP(&c.censusFlags.repo, "repo", "r", "", "repo name")
 	importCmd.MarkPersistentFlagRequired("repo")
 	cmd.AddCommand(importCmd)
-}
 
-func (c *Cmd) getCensus() *census.Census {
-	var cfg census.SyncConfig
-	if err := viper.UnmarshalKey("repos", &cfg); err != nil {
-		c.logFatal(kerrors.WithMsg(err, "Failed to read repos config"))
-		return nil
+	pruneCmd := &cobra.Command{
+		Use:               "prune",
+		Short:             "Prunes repo data",
+		Long:              `Prunes repo metadata and storage, e.g. unreachable extents`,
+		Run:               c.execPrune,
+		DisableAutoGenTag: true,
 	}
-	dbdir := c.getStateDBDir()
-	return census.New(c.log.Logger, dbdir, cfg)
+	cmd.AddCommand(pruneCmd)
 }
 
 func (c *Cmd) execSync(cmd *cobra.Command, args []string) {
-	cen := c.getCensus()
-	flags := census.SyncFlags{
-		Prune:    c.censusFlags.prune,
-		Update:   c.censusFlags.update,
-		Checksum: c.censusFlags.checksum,
-		DryRun:   c.censusFlags.dryRun,
+	var verifyBefore time.Time
+	if c.censusFlags.checksum {
+		verifyBefore = time.Now().Round(0)
+	}
+	flags := localcensus.IngestFlags{
+		Update:       c.censusFlags.update,
+		Prune:        c.censusFlags.prune,
+		VerifyBefore: verifyBefore,
+		DryRun:       c.censusFlags.dryRun,
+	}
+
+	cen, err := c.getCensus()
+	if err != nil {
+		c.logFatal(err)
+		return
 	}
 	if c.censusFlags.repo != "" {
-		if err := cen.SyncRepo(context.Background(), c.censusFlags.repo, flags); err != nil {
+		if _, invalidFileCount, _, err := cen.SyncRepo(context.Background(), c.censusFlags.repo, flags); err != nil {
 			c.logFatal(err)
+			return
+		} else if invalidFileCount != 0 {
+			c.exit(2)
 			return
 		}
 	} else {
-		if err := cen.SyncRepos(context.Background(), flags); err != nil {
+		if ok, err := cen.SyncRepos(context.Background(), flags); err != nil {
 			c.logFatal(err)
+			return
+		} else if !ok {
+			c.exit(2)
 			return
 		}
 	}
 }
 
 func (c *Cmd) execVerify(cmd *cobra.Command, args []string) {
-	cen := c.getCensus()
 	var before time.Time
 	timeStr := "now"
 	if c.censusFlags.before != "" && c.censusFlags.before != "now" {
@@ -111,45 +120,85 @@ func (c *Cmd) execVerify(cmd *cobra.Command, args []string) {
 		before = time.Now().Round(0).Add(-dur)
 		timeStr = before.Format(time.RFC3339)
 	}
+
+	cen, err := c.getCensus()
+	if err != nil {
+		c.logFatal(err)
+		return
+	}
+
 	c.log.Info(context.Background(), "Verifying files",
 		klog.AString("before", timeStr),
 	)
-	flags := census.VerifyFlags{
-		Before: before,
-		Repair: c.censusFlags.repair,
+
+	flags := localcensus.VerifyFlags{
+		Before:   before,
+		Repair:   c.censusFlags.repair,
+		ReadOnly: c.censusFlags.readOnly,
 	}
 	if c.censusFlags.repo != "" {
-		if err := cen.VerifyRepo(context.Background(), c.censusFlags.repo, flags); err != nil {
+		if _, invalidFileCount, _, err := cen.VerifyRepo(context.Background(), c.censusFlags.repo, flags); err != nil {
 			c.logFatal(err)
+			return
+		} else if invalidFileCount != 0 {
+			c.exit(2)
 			return
 		}
 	} else {
-		if err := cen.VerifyRepos(context.Background(), flags); err != nil {
+		if _, invalidFileCount, err := cen.VerifyRepos(context.Background(), flags); err != nil {
 			c.logFatal(err)
+			return
+		} else if invalidFileCount != 0 {
+			c.exit(2)
 			return
 		}
 	}
 }
 
 func (c *Cmd) execExport(cmd *cobra.Command, args []string) {
-	cen := c.getCensus()
 	if c.censusFlags.repo == "" {
 		c.logFatal(kerrors.WithMsg(nil, "Repo must be provided"))
 		return
 	}
-	if err := cen.ExportRepo(context.Background(), os.Stdout, c.censusFlags.repo); err != nil {
+
+	cen, err := c.getCensus()
+	if err != nil {
+		c.logFatal(err)
+		return
+	}
+
+	if err := cen.ExportRepo(context.Background(), c.censusFlags.repo, os.Stdout); err != nil {
 		c.logFatal(err)
 		return
 	}
 }
 
 func (c *Cmd) execImport(cmd *cobra.Command, args []string) {
-	cen := c.getCensus()
 	if c.censusFlags.repo == "" {
 		c.logFatal(kerrors.WithMsg(nil, "Repo must be provided"))
 		return
 	}
-	if err := cen.ImportRepo(context.Background(), os.Stdin, c.censusFlags.repo, c.censusFlags.force); err != nil {
+
+	cen, err := c.getCensus()
+	if err != nil {
+		c.logFatal(err)
+		return
+	}
+
+	if err := cen.ImportRepo(context.Background(), c.censusFlags.repo, os.Stdin, c.censusFlags.update); err != nil {
+		c.logFatal(err)
+		return
+	}
+}
+
+func (c *Cmd) execPrune(cmd *cobra.Command, args []string) {
+	cen, err := c.getCensus()
+	if err != nil {
+		c.logFatal(err)
+		return
+	}
+
+	if err := cen.PruneExtents(context.Background()); err != nil {
 		c.logFatal(err)
 		return
 	}

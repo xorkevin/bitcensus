@@ -536,9 +536,13 @@ func (s *Service) ImportRepo(ctx context.Context, repoName string, r io.Reader, 
 			s.l.Info(ctx, "Imported file",
 				klog.AString("fpath", entry.Name),
 			)
-		} else if entry.Checksum != m.Hash {
+		} else if entry.Checksum != m.Hash || entry.Size != m.Size {
 			if !override {
-				s.l.Warn(ctx, "Checksum mismatch - skipping update")
+				if entry.Checksum != m.Hash {
+					s.l.Warn(ctx, "Checksum mismatch - skipping update")
+				} else {
+					s.l.Warn(ctx, "Size mismatch - skipping update")
+				}
 				continue
 			}
 			m.Size = entry.Size
