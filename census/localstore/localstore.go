@@ -122,11 +122,12 @@ func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in
 			return kerrors.WithMsg(err, "Failed getting file of extent")
 		}
 
-		currentFileOffset := fileExtent.Offset + int64(id.Idx)*ext.ChunkSize
-		if currentFileOffset >= file.Size {
+		extentOffset := int64(id.Idx) * ext.ChunkSize
+		if extentOffset >= ext.Size {
 			return nil
 		}
-		numWriteBytes := min(ext.ChunkSize, file.Size-currentFileOffset)
+		fileOffset := fileExtent.Offset + extentOffset
+		numWriteBytes := min(ext.ChunkSize, ext.Size-extentOffset)
 
 		fileWriter, err := kfs.OpenFile(rootDir, file.Name, os.O_WRONLY, 0o666)
 		if err != nil {
@@ -141,7 +142,7 @@ func (s *InPlaceFSStore) putChunk(ctx context.Context, id chunkstore.ChunkID, in
 		if !ok {
 			return kerrors.WithMsg(nil, "FS file is not seekable")
 		}
-		if _, err := fileWriteSeeker.Seek(fileExtent.Offset, io.SeekStart); err != nil {
+		if _, err := fileWriteSeeker.Seek(fileOffset, io.SeekStart); err != nil {
 			return kerrors.WithMsg(err, "Failed seeking file")
 		}
 		if _, err := fileWriteSeeker.Write(in[:numWriteBytes]); err != nil {
@@ -221,6 +222,13 @@ func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []b
 		if err != nil {
 			return chunkstore.GetChunkMeta{}, kerrors.WithMsg(nil, "Failed getting file of extent")
 		}
+
+		extentOffset := int64(id.Idx) * ext.ChunkSize
+		if extentOffset >= ext.Size {
+			return chunkstore.GetChunkMeta{}, kerrors.WithMsg(nil, "Chunk seeks past end of extent")
+		}
+		fileOffset := fileExtent.Offset + extentOffset
+
 		fileReader, err := rootDir.Open(file.Name)
 		if err != nil {
 			return chunkstore.GetChunkMeta{}, kerrors.WithMsg(err, "Failed opening file")
@@ -234,7 +242,7 @@ func (s *InPlaceFSStore) Get(ctx context.Context, id chunkstore.ChunkID, out []b
 		if !ok {
 			return chunkstore.GetChunkMeta{}, kerrors.WithMsg(nil, "FS file is not seekable")
 		}
-		if _, err := fileReadSeeker.Seek(fileExtent.Offset, io.SeekStart); err != nil {
+		if _, err := fileReadSeeker.Seek(fileOffset, io.SeekStart); err != nil {
 			return chunkstore.GetChunkMeta{}, kerrors.WithMsg(err, "Failed seeking file")
 		}
 		if nRead, err := io.ReadFull(fileReadSeeker, out); err != nil {

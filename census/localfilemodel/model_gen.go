@@ -242,7 +242,7 @@ func (t *extentModelTable) UpdextentPropsByID(ctx context.Context, d sqldb.Execu
 
 func (t *extentModelTable) GetExtentChunkConfigByID(ctx context.Context, d sqldb.Executor, ns string, id kuid.UID) (*ExtentChunkConfig, error) {
 	m := &ExtentChunkConfig{}
-	if err := d.QueryRowContext(ctx, "SELECT chunk_size, data_chunks, parity_chunks FROM "+t.TableName+" WHERE ns = ?1 AND id = ?2;", ns, id).Scan(&m.ChunkSize, &m.DataChunks, &m.ParityChunks); err != nil {
+	if err := d.QueryRowContext(ctx, "SELECT chunk_size, data_chunks, parity_chunks, size FROM "+t.TableName+" WHERE ns = ?1 AND id = ?2;", ns, id).Scan(&m.ChunkSize, &m.DataChunks, &m.ParityChunks, &m.Size); err != nil {
 		return nil, err
 	}
 	return m, nil

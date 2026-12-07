@@ -95,6 +95,7 @@ type (
 		ChunkSize    int64 `model:"chunk_size"`
 		DataChunks   int16 `model:"data_chunks"`
 		ParityChunks int16 `model:"parity_chunks"`
+		Size         int64 `model:"size"`
 	}
 
 	// ExtentRef is a reference to an extent

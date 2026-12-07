@@ -3,16 +3,20 @@ package localcensus
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/blake2b"
 	"xorkevin.dev/kfs"
 	"xorkevin.dev/klog"
 )
@@ -544,5 +548,169 @@ func TestParity(t *testing.T) {
 		fixedFileBytes, err := os.ReadFile(filepath.FromSlash(path.Join(storageDir, "hello/file.txt")))
 		assert.NoError(err)
 		assert.Equal([]byte(`changed file 0`), fixedFileBytes)
+	}
+}
+
+func TestRepair(t *testing.T) {
+	t.Parallel()
+
+	assert := require.New(t)
+
+	rootDir := filepath.ToSlash(t.TempDir())
+
+	dataDir := path.Join(rootDir, "bitcensus")
+	storageDir := path.Join(rootDir, "storage")
+	parityDir := path.Join(rootDir, "parity")
+
+	inpFileName := filepath.FromSlash(path.Join(storageDir, "hello/testfile"))
+
+	const (
+		blockSize        uint64 = 64
+		fileSize         int64  = 16*int64(blockSize) - 16
+		shardCount       uint64 = 8
+		parityShardCount uint64 = 4
+	)
+
+	var expectedHash [64]byte
+	var dataFile [fileSize]byte
+	{
+		h, err := blake2b.NewXOF(blake2b.OutputLengthUnknown, nil)
+		assert.NoError(err)
+		_, err = io.ReadFull(h, dataFile[:])
+		assert.NoError(err)
+		assert.NoError(os.MkdirAll(filepath.FromSlash(path.Join(storageDir, "hello")), 0o777))
+		inpFileName := filepath.FromSlash(path.Join(storageDir, "hello/testfile"))
+		assert.NoError(os.WriteFile(inpFileName, dataFile[:], 0o666))
+		expectedHash = blake2b.Sum512(dataFile[:])
+	}
+
+	handler := klog.NewTextSlogHandler(t.Output())
+	handler.FieldTime = ""
+	handler.FieldSrc = ""
+	handler.FieldMod = ""
+	log := klog.New(klog.OptHandler(handler))
+
+	census, err := NewService(t.Context(), log, Config{
+		Repos: map[string]RepoConfig{
+			"hello": {
+				Root: path.Join(storageDir, "hello"),
+				Dirs: []RepoDirConfig{
+					{
+						Exact: false,
+						Path:  "",
+					},
+				},
+				Parity: ParityConfig{
+					Dir:          parityDir,
+					ChunkSize:    strconv.FormatUint(blockSize, 10) + "B",
+					DataShards:   shardCount,
+					ParityShards: parityShardCount,
+				},
+			},
+		},
+		DataDir: dataDir,
+	})
+	assert.NoError(err)
+	t.Cleanup(func() {
+		if err := census.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	repoParityDir := kfs.DirFS(filepath.FromSlash(path.Join(parityDir, "hello")))
+	var parityExtentDirs []string
+
+	{
+		ok, err := census.SyncRepos(t.Context(), IngestFlags{})
+		assert.NoError(err)
+		assert.True(ok)
+		verifiedCount, invalidCount, err := census.VerifyRepos(t.Context(), VerifyFlags{})
+		assert.NoError(err)
+		assert.Equal(1, verifiedCount)
+		assert.Equal(0, invalidCount)
+		// check parity file exists
+		parityExtentDirs, err = fs.Glob(repoParityDir, "*/*/*")
+		assert.NoError(err)
+		assert.Len(parityExtentDirs, 2)
+		modTimes := make(map[string]int64, 2)
+		for _, i := range parityExtentDirs {
+			info, err := fs.Stat(repoParityDir, i)
+			assert.NoError(err)
+			modTimes[i] = info.ModTime().UnixNano()
+		}
+		slices.SortStableFunc(parityExtentDirs, func(a, b string) int {
+			return int(modTimes[a]) - int(modTimes[b])
+		})
+		for _, i := range parityExtentDirs {
+			extentDirEntries, err := fs.ReadDir(repoParityDir, i)
+			assert.NoError(err)
+			assert.Len(extentDirEntries, int(parityShardCount))
+			chunkNames := make([]string, parityShardCount)
+			for n, j := range extentDirEntries {
+				assert.False(j.IsDir())
+				chunkNames[n] = j.Name()
+			}
+			assert.Equal([]string{"08", "09", "0a", "0b"}, chunkNames)
+		}
+	}
+
+	{
+		const damageSize int64 = 128
+		const damageIncr int64 = damageSize / 4
+		var emptyBytes [damageSize]byte
+		injectDamage := func(idx int64) (retErr error) {
+			f, err := os.OpenFile(inpFileName, os.O_WRONLY, 0o666)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				if err := f.Close(); err != nil {
+					retErr = errors.Join(retErr, err)
+				}
+			}()
+			if _, err := f.Seek(idx-damageSize, io.SeekStart); err != nil {
+				return err
+			}
+			if _, err := f.Write(emptyBytes[:]); err != nil {
+				return err
+			}
+			return nil
+		}
+
+		for i := damageSize; i < fileSize; i += damageIncr {
+			assert.NoError(injectDamage(i))
+
+			verifiedCount, invalidCount, err := census.VerifyRepos(t.Context(), VerifyFlags{})
+			assert.NoError(err)
+			assert.Equal(0, verifiedCount)
+			assert.Equal(1, invalidCount)
+			{
+				fixedBytes, err := os.ReadFile(inpFileName)
+				assert.NoError(err)
+				assert.NotEqual(expectedHash, blake2b.Sum512(fixedBytes))
+			}
+
+			verifiedCount, invalidCount, err = census.VerifyRepos(t.Context(), VerifyFlags{
+				Repair: true,
+			})
+			assert.NoError(err)
+			assert.Equal(1, verifiedCount)
+			assert.Equal(0, invalidCount)
+			{
+				fixedBytes, err := os.ReadFile(inpFileName)
+				assert.NoError(err)
+				assert.Equal(expectedHash, blake2b.Sum512(fixedBytes))
+			}
+
+			verifiedCount, invalidCount, err = census.VerifyRepos(t.Context(), VerifyFlags{})
+			assert.NoError(err)
+			assert.Equal(1, verifiedCount)
+			assert.Equal(0, invalidCount)
+			{
+				fixedBytes, err := os.ReadFile(inpFileName)
+				assert.NoError(err)
+				assert.Equal(expectedHash, blake2b.Sum512(fixedBytes))
+			}
+		}
 	}
 }
