@@ -408,7 +408,7 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 				return false, nil
 			}
 			s.l.Warn(ctx, "Size mismatch - updating")
-		} else {
+		} else if !missingExtents {
 			fileValid, skipped, err := s.VerifyFile(ctx, ns, fpath, VerifyFlags{
 				Before:   flags.VerifyBefore,
 				Repair:   false,
@@ -422,12 +422,15 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 			}
 			if fileValid {
 				return true, nil
+			} else {
+				if !flags.Update {
+					s.l.Warn(ctx, "Invalid file - skipping update")
+					return false, nil
+				}
+				s.l.Warn(ctx, "Invalid file - updating")
 			}
-			if !flags.Update {
-				s.l.Warn(ctx, "Invalid file - skipping update")
-				return false, nil
-			}
-			s.l.Warn(ctx, "Invalid file - updating")
+		} else {
+			s.l.Warn(ctx, "File missing extents")
 		}
 	}
 
@@ -448,6 +451,11 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 		if err != nil {
 			return false, err
 		}
+		if !flags.Update {
+			if !missingHash && fileHash != file.Hash {
+				return false, kerrors.WithMsg(err, "File hash differed on recompute")
+			}
+		}
 		file.Size = fileSizeAcc
 		file.Hash = fileHash
 	} else {
@@ -465,6 +473,11 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 		fileHash, fileSizeAcc, extentCountAcc, err := s.encodeFile(ctx, ns, file.ID, codec, fileReader, info.Size())
 		if err != nil {
 			return false, err
+		}
+		if !flags.Update {
+			if !missingHash && fileHash != file.Hash {
+				return false, kerrors.WithMsg(err, "File hash differed on recompute")
+			}
 		}
 		file.Size = fileSizeAcc
 		file.Hash = fileHash
