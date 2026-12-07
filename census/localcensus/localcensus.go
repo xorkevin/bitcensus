@@ -430,7 +430,7 @@ func (s *Service) IngestFile(ctx context.Context, ns, fpath string, flags Ingest
 				s.l.Warn(ctx, "Invalid file - updating")
 			}
 		} else {
-			s.l.Warn(ctx, "File missing extents")
+			s.l.Warn(ctx, "File missing extents - encoding")
 		}
 	}
 

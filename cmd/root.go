@@ -86,7 +86,6 @@ func (c *Cmd) initConfig(cmd *cobra.Command, args []string) {
 		handler = klog.NewJSONSlogHandler(os.Stderr)
 	} else {
 		handler = klog.NewTextSlogHandler(os.Stderr)
-		handler.FieldTime = ""
 		handler.FieldSrc = ""
 		handler.FieldMod = ""
 	}
