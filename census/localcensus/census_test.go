@@ -61,10 +61,15 @@ func TestCensus(t *testing.T) {
 
 	syncFiles()
 
-	handler := klog.NewTextSlogHandler(t.Output())
-	handler.FieldTime = ""
-	handler.FieldSrc = ""
-	handler.FieldMod = ""
+	handler := klog.NewTextSlogHandler(t.Output(), &klog.CommonSlogHandlerOpts{
+		Level:           klog.LevelInfo,
+		FieldTime:       "",
+		FieldTimeLoc:    time.UTC,
+		FieldTimeFormat: time.RFC3339Nano,
+		FieldSrc:        "",
+	}, &klog.SlogHandlerOpts{
+		FieldMod: "",
+	})
 	log := klog.New(klog.OptHandler(handler))
 
 	census, err := NewService(t.Context(), log, Config{
@@ -311,10 +316,15 @@ func TestParity(t *testing.T) {
 
 	syncFiles()
 
-	handler := klog.NewTextSlogHandler(t.Output())
-	handler.FieldTime = ""
-	handler.FieldSrc = ""
-	handler.FieldMod = ""
+	handler := klog.NewTextSlogHandler(t.Output(), &klog.CommonSlogHandlerOpts{
+		Level:           klog.LevelInfo,
+		FieldTime:       "",
+		FieldTimeLoc:    time.UTC,
+		FieldTimeFormat: time.RFC3339Nano,
+		FieldSrc:        "",
+	}, &klog.SlogHandlerOpts{
+		FieldMod: "",
+	})
 	log := klog.New(klog.OptHandler(handler))
 
 	census, err := NewService(t.Context(), log, Config{
@@ -584,10 +594,15 @@ func TestRepair(t *testing.T) {
 		expectedHash = blake2b.Sum512(dataFile[:])
 	}
 
-	handler := klog.NewTextSlogHandler(t.Output())
-	handler.FieldTime = ""
-	handler.FieldSrc = ""
-	handler.FieldMod = ""
+	handler := klog.NewTextSlogHandler(t.Output(), &klog.CommonSlogHandlerOpts{
+		Level:           klog.LevelInfo,
+		FieldTime:       "",
+		FieldTimeLoc:    time.UTC,
+		FieldTimeFormat: time.RFC3339Nano,
+		FieldSrc:        "",
+	}, &klog.SlogHandlerOpts{
+		FieldMod: "",
+	})
 	log := klog.New(klog.OptHandler(handler))
 
 	census, err := NewService(t.Context(), log, Config{

@@ -8,19 +8,19 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
-	github.com/zeebo/xxh3 v1.1.0
-	golang.org/x/crypto v0.59.0
-	google.golang.org/protobuf v1.36.12
-	xorkevin.dev/forge v0.5.4
+	github.com/zeebo/xxh3 v1.2.0
+	golang.org/x/crypto v0.60.0
+	xorkevin.dev/forge v0.5.5
 	xorkevin.dev/kerrors v0.1.8
 	xorkevin.dev/kfs v0.1.5
-	xorkevin.dev/klog v0.1.3
+	xorkevin.dev/klog v0.1.4
 )
 
 require (
 	github.com/cpuguy83/go-md2man/v2 v2.0.6 // indirect
 	github.com/fsnotify/fsnotify v1.9.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.4.0 // indirect
+	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
 	github.com/pelletier/go-toml/v2 v2.2.4 // indirect

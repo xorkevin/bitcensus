@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -82,17 +83,30 @@ func (c *Cmd) Execute() {
 // initConfig reads in config file and ENV variables if set.
 func (c *Cmd) initConfig(cmd *cobra.Command, args []string) {
 	var handler *klog.SlogHandler
-	if c.rootFlags.logJSON {
-		handler = klog.NewJSONSlogHandler(os.Stderr)
-	} else {
-		handler = klog.NewTextSlogHandler(os.Stderr)
-		handler.FieldSrc = ""
-		handler.FieldMod = ""
+	var level klog.Level
+	if err := level.UnmarshalText([]byte(c.rootFlags.logLevel)); err != nil {
+		level = klog.LevelInfo
 	}
-	c.log = klog.NewLevelLogger(klog.New(
-		klog.OptHandler(handler),
-		klog.OptMinLevelStr(c.rootFlags.logLevel),
-	))
+	if c.rootFlags.logJSON {
+		handler = klog.NewJSONSlogHandler(os.Stderr, &klog.CommonSlogHandlerOpts{
+			Level:           level,
+			FieldTime:       "t",
+			FieldTimeLoc:    time.UTC,
+			FieldTimeFormat: time.RFC3339Nano,
+			FieldSrc:        "src",
+		}, nil)
+	} else {
+		handler = klog.NewTextSlogHandler(os.Stderr, &klog.CommonSlogHandlerOpts{
+			Level:           level,
+			FieldTime:       "t",
+			FieldTimeLoc:    time.Local,
+			FieldTimeFormat: time.Kitchen,
+			FieldSrc:        "",
+		}, &klog.SlogHandlerOpts{
+			FieldMod: "",
+		})
+	}
+	c.log = klog.NewLevelLogger(klog.New(klog.OptHandler(handler)))
 
 	if c.rootFlags.cfgFile != "" {
 		viper.SetConfigFile(c.rootFlags.cfgFile)
